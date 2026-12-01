@@ -136,6 +136,13 @@ jobs:
         run: cd extensions && npm ci && npx tsc --noEmit
       - name: extension tests (incl. sanitiser parity with rubric.py)
         run: node --experimental-strip-types --test --test-force-exit extensions/tiltrank.test.ts
+      # A real pi loads the package offline in a throwaway HOME, with no model
+      # call: startup is clean, and /panel, the tiltrank tool and the skill
+      # each load exactly once. REQUIRE_PI turns "pi not on PATH" into a failure.
+      - name: live pi install contract (pi 1.7.0)
+        run: |
+          npm install -g @earendil-works/pi-coding-agent@1.7.0
+          TILTRANK_REQUIRE_PI=1 python3 .claude/skills/tiltrank/scripts/test_install_contract.py
 
   # Required status check named 'test': matrix jobs report as
   # 'tests (python)', which never satisfies the protected-context name, so

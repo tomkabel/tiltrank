@@ -9,6 +9,7 @@ guide.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -179,55 +180,125 @@ def test_pi_guard_goes_red_without_the_manifest() -> None:
         assert any("tiltrank.test.ts" in b for b in bad), bad
 
 
-def test_live_pi_registers_panel_once() -> None:
-    """Ask a real pi, if one is installed. Offline, isolated, no model call."""
+# Loaded with -e next to the package under test. A slash command runs in the
+# extension runtime without a model call, so it can report what pi registered.
+PI_PROBE = """
+export default function (pi: any) {
+  pi.registerCommand("tiltrank-probe", {
+    description: "test_install_contract probe",
+    handler: async (_args: string, ctx: any) => {
+      const tools = pi.getAllTools().map((t: any) => ({
+        name: t.name,
+        path: t.sourceInfo?.path,
+        params: Object.keys(t.parameters?.properties ?? {}),
+      }));
+      ctx.ui.notify("TILTRANK_PROBE " + JSON.stringify({ tools, active: pi.getActiveTools() }), "info");
+    },
+  });
+}
+"""
+
+
+def live_pi() -> str | None:
+    """pi on PATH, or None. ``TILTRANK_REQUIRE_PI=1`` (CI) turns a miss into a failure."""
     pi = shutil.which("pi")
+    if pi is None and os.environ.get("TILTRANK_REQUIRE_PI") == "1":
+        raise AssertionError("TILTRANK_REQUIRE_PI=1 but pi is not on PATH")
+    return pi
+
+
+def pi_session(pi: str, source: pathlib.Path, home: pathlib.Path) -> dict:
+    """Start an isolated, offline pi with ``source`` as its only package.
+
+    HOME and the agent dir are both temporary, so nothing from the machine's
+    own pi or ~/.agents/skills leaks in. The skill is linked the way the README
+    says (agent dir ``skills/tiltrank`` -> the repo skill), copied where the OS
+    refuses symlinks.
+    """
+    agent = home / ".pi" / "agent"
+    (agent / "skills").mkdir(parents=True)
+    (agent / "settings.json").write_text(
+        json.dumps({"packages": [str(source)]}), encoding="utf-8"
+    )
+    skill = ROOT / ".claude/skills/tiltrank"
+    try:
+        (agent / "skills/tiltrank").symlink_to(skill, target_is_directory=True)
+    except OSError:
+        shutil.copytree(skill, agent / "skills/tiltrank")
+    probe = home / "probe.ts"
+    probe.write_text(PI_PROBE, encoding="utf-8")
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    env.pop("PI_CODING_AGENT_DIR", None)
+    base = [pi, "--agent-dir", str(agent), "--offline", "--no-mcp", "-nc"]
+
+    def run(args: list[str], stdin: str = "") -> subprocess.CompletedProcess:
+        return subprocess.run(
+            base + args,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=home,
+            timeout=120,
+        )
+
+    # The reported failure surfaced on plain startup, even --help, and a
+    # wrongly loaded test file also prints node:test results there.
+    startup = run(["--help"])
+    rpc = run(
+        ["--mode", "rpc", "--no-session", "-e", str(probe)],
+        '{"type":"get_commands"}\n{"type":"prompt","message":"/tiltrank-probe"}\n',
+    )
+    out = {"startup": startup.stdout + startup.stderr, "rpc_err": rpc.stderr}
+    for line in rpc.stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if msg.get("command") == "get_commands":
+            out["commands"] = msg["data"]["commands"]
+        text = msg.get("message")
+        if isinstance(text, str) and text.startswith("TILTRANK_PROBE "):
+            out["probe"] = json.loads(text.split(" ", 1)[1])
+    return out
+
+
+def test_live_pi_loads_tool_command_and_skill_once() -> None:
+    """Ask a real pi what it loaded from each documented package path."""
+    pi = live_pi()
     if pi is None:
-        print("skip test_live_pi_registers_panel_once: pi not on PATH")
+        print("skip test_live_pi_loads_tool_command_and_skill_once: pi not on PATH")
         return
+    entry = str((EXTENSIONS / "tiltrank.ts").resolve())
+    skill_md = (ROOT / ".claude/skills/tiltrank/SKILL.md").resolve()
     for source in (ROOT, EXTENSIONS):
-        with tempfile.TemporaryDirectory() as agent_dir:
-            settings = {"packages": [str(source)]}
-            pathlib.Path(agent_dir, "settings.json").write_text(
-                json.dumps(settings), encoding="utf-8"
-            )
-            base = [pi, "--agent-dir", agent_dir, "--offline", "--no-mcp"]
-
-            def pi_run(args: list[str], stdin: str = "") -> subprocess.CompletedProcess:
-                return subprocess.run(
-                    base + args,
-                    input=stdin,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    timeout=120,
-                )
-
-            # The reported failure surfaces on interactive startup, even --help.
-            # A loaded test file also prints node:test results there.
-            startup = pi_run(["--help"])
+        with tempfile.TemporaryDirectory() as tmp:
+            got = pi_session(pi, source, pathlib.Path(tmp))
+            # Asserts stay inside: the skill path is a symlink into tmp.
+            where = str(source)
             broken = [
                 line
-                for line in (startup.stdout + startup.stderr).splitlines()
+                for line in (got["startup"] + got["rpc_err"]).splitlines()
                 if "Failed to load extension" in line
                 or re.match(r"# tests \d+|✔ ", line)
             ]
-            assert broken == [], (str(source), broken)
-            run = pi_run(
-                ["--mode", "rpc", "--no-session", "--no-skills", "-nc"],
-                '{"type":"get_commands"}\n',
-            )
-            commands = []
-            for line in run.stdout.splitlines():
-                try:
-                    msg = json.loads(line)
-                except ValueError:
-                    continue
-                if msg.get("command") == "get_commands":
-                    commands = msg["data"]["commands"]
+            assert broken == [], (where, broken)
+            assert "commands" in got and "probe" in got, (where, got["rpc_err"][-2000:])
+            commands = got["commands"]
             panels = [c["sourceInfo"]["path"] for c in commands if c["name"] == "panel"]
-            want = str((EXTENSIONS / "tiltrank.ts").resolve())
-            assert panels == [want], (source, panels)
+            assert panels == [entry], (where, panels)
+            skills = [c for c in commands if c["name"] == "skill:tiltrank"]
+            assert len(skills) == 1, (where, skills)
+            loaded = pathlib.Path(skills[0]["sourceInfo"]["path"]).resolve()
+            assert loaded == skill_md, (where, loaded)
+            tools = [t for t in got["probe"]["tools"] if t["name"] == "tiltrank"]
+            assert len(tools) == 1 and tools[0]["path"] == entry, (where, tools)
+            # The AskUserQuestion shape plus the auto-cancel timeout. A schema
+            # change is a contract change: update SKILL.md alongside this.
+            want = ["questions", "timeoutMs"]
+            assert tools[0]["params"] == want, (where, tools[0])
+            assert "tiltrank" in got["probe"]["active"], (where, got["probe"]["active"])
 
 
 if __name__ == "__main__":

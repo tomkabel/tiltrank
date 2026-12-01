@@ -202,10 +202,17 @@ scanned its conventional `extensions/` directory. Registering `extensions/`
 directly only worked by accident. It has no `extensions/extensions/`, so
 `collectPackageResources` found nothing and pi imported the directory as a
 single module through `package.json` `main`. `pi.extensions:
-["./tiltrank.ts"]` makes both paths load the same single file on purpose. `test_install_contract.py` mirrors that
+["./tiltrank.ts"]` makes both paths load the same single file on purpose.
+`test_install_contract.py` mirrors that
 discovery order and fails if anything except `tiltrank.ts` would load. When
-`pi` is on PATH, it also asks a real pi over RPC (`get_commands`, isolated
-`--agent-dir`, `--offline`, no model call).
+`pi` is on PATH, it also starts a real pi offline in a throwaway HOME and
+agent dir, with no model call, for both package paths. `--help` startup must
+be clean. RPC `get_commands` must list `/panel` from `tiltrank.ts` and
+`skill:tiltrank` once each. A probe extension loaded with `-e` registers
+`/tiltrank-probe`, which reports `pi.getAllTools()`: the `tiltrank` tool must
+be registered once, from `tiltrank.ts`, active, with parameters `questions`
+and `timeoutMs`. CI installs `@earendil-works/pi-coding-agent@1.7.0` and sets
+`TILTRANK_REQUIRE_PI=1`, so a missing pi fails the job instead of skipping.
 
 ### What changes
 
@@ -366,7 +373,7 @@ execution. `skills.external_dirs` registration (verified working:
 run below found and executed the skill) has no such split: one config entry,
 all scanners see it, and the repo stays the single source of truth.
 
-**Registry probe, 2026-11-01.** `hermes skills search tiltrank --source github --json` returned `[]`. `hermes skills inspect tomkabel/tiltrank` did not resolve. `hermes skills inspect tomkabel/tiltrank/tiltrank` resolved to `skills-sh/tomkabel/tiltrank/tiltrank`, and the preview was version 0.2.0, not this tree. Do not document `hermes skills install` until an inspect prints this tree. `pi --version` exited `MODULE_NOT_FOUND`. This section has no `pi install` line until that command runs. skills CLI 1.7.4 accepted `-g`, `-a`, `--skill`, `-y`, `--copy`, and `skills update -g`. The same CLI's `remove` accepted `-g`, `-a`, and `-y`: a scratch-home install of this tree copied `SKILL.md` and `rubric.py` into `~/.claude/skills/`, `~/.hermes/skills/`, and `~/.agents/skills/`, the copied script ranked a fixture, and `npx skills remove tiltrank -g -a claude-code hermes-agent pi -y` left no `SKILL.md` behind. `npm view skills dist-tags` still named 1.7.4 as `latest` on that date. The skills CLI requires Node.js 22.20 or later ([vercel-labs/skills](https://github.com/vercel-labs/skills)).
+**Registry probe, 2026-11-01.** `hermes skills search tiltrank --source github --json` returned `[]`. `hermes skills inspect tomkabel/tiltrank` did not resolve. `hermes skills inspect tomkabel/tiltrank/tiltrank` resolved to `skills-sh/tomkabel/tiltrank/tiltrank`, and the preview was version 0.2.0, not this tree. Do not document `hermes skills install` until an inspect prints this tree. `pi --version` exited `MODULE_NOT_FOUND`. This section has no `pi install` line until that command runs. *Superseded 2026-12-01:* pi 1.7.0 (`@earendil-works/pi-coding-agent`) runs. README now documents `pi install ./extensions`, and CI runs a live load check against that version. skills CLI 1.7.4 accepted `-g`, `-a`, `--skill`, `-y`, `--copy`, and `skills update -g`. The same CLI's `remove` accepted `-g`, `-a`, and `-y`: a scratch-home install of this tree copied `SKILL.md` and `rubric.py` into `~/.claude/skills/`, `~/.hermes/skills/`, and `~/.agents/skills/`, the copied script ranked a fixture, and `npx skills remove tiltrank -g -a claude-code hermes-agent pi -y` left no `SKILL.md` behind. `npm view skills dist-tags` still named 1.7.4 as `latest` on that date. The skills CLI requires Node.js 22.20 or later ([vercel-labs/skills](https://github.com/vercel-labs/skills)).
 
 **Deployment verification (Hermes)** — run live, not assumed:
 - `claude plugin validate .claude/skills` → passes (union frontmatter).
