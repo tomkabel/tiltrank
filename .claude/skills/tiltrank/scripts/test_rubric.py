@@ -1150,6 +1150,13 @@ def test_a_lean_towards_an_option_cannot_separate_fit() -> None:
     # is a vote.
     fast = {**choice("Fast local build", fit_to_constraints=HIGH), "aliases": ["Fast"]}
     slow = choice("Slow remote build", fit_to_constraints=LOW)
+    # A lowercase alias carries no capitalisation signal: "fast and reliable
+    # startup" stays a need even when the alias itself is "fast".
+    low = {**fast, "aliases": ["fast"]}
+    req = {**lean, "text": "My preference is fast and reliable startup"}
+    req["quote"] = req["text"]
+    v = rank_choices([low, slow], None, [req])
+    assert not v.undetermined and v.ranked[0].label == "Fast local build"
     # text and quote are matched separately: an alias ending `text` is not
     # followed by the first word of `quote`.
     split = {**lean, "text": "Prefers Fast", "quote": "we need it quick"}

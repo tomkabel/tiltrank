@@ -520,7 +520,8 @@ _ALIAS_END = (
 # "and"/"or" after the alias is ambiguous: "Fast and they can ship it" names the
 # option, "fast and reliable startup" describes a need. No word list separates
 # them, so the user's own capitalisation does: the alias written as given
-# (case-sensitive) is a name; any other casing is an ordinary word.
+# (case-sensitive) is a name; any other casing is an ordinary word. An
+# all-lowercase alias carries no such signal, so it never ends at and/or.
 _ALIAS_COORD = r"[\"'`\u2019\u201d\u00bb]?\s+(?:and|or)\s+\w"
 
 
@@ -550,8 +551,9 @@ def names_option(
             return True
         for alias in (a for a in aliases if a.strip()):
             esc = re.escape(alias)
-            if re.search(rf"{lead}{esc}{_ALIAS_END}", hay, re.I) or re.search(
-                rf"{lead}(?-i:{esc}){_ALIAS_COORD}", hay, re.I
+            if re.search(rf"{lead}{esc}{_ALIAS_END}", hay, re.I) or (
+                alias != alias.lower()
+                and re.search(rf"{lead}(?-i:{esc}){_ALIAS_COORD}", hay, re.I)
             ):
                 return True
     return False
