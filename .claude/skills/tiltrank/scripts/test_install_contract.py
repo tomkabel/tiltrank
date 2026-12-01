@@ -223,8 +223,10 @@ def pi_session(pi: str, source: pathlib.Path, home: pathlib.Path) -> dict:
     skill = ROOT / ".claude/skills/tiltrank"
     try:
         (agent / "skills/tiltrank").symlink_to(skill, target_is_directory=True)
+        expected_skill = skill / "SKILL.md"
     except OSError:
         shutil.copytree(skill, agent / "skills/tiltrank")
+        expected_skill = agent / "skills/tiltrank/SKILL.md"
     probe = home / "probe.ts"
     probe.write_text(PI_PROBE, encoding="utf-8")
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
@@ -250,7 +252,12 @@ def pi_session(pi: str, source: pathlib.Path, home: pathlib.Path) -> dict:
         ["--mode", "rpc", "--no-session", "-e", str(probe)],
         '{"type":"get_commands"}\n{"type":"prompt","message":"/tiltrank-probe"}\n',
     )
-    out = {"startup": startup.stdout + startup.stderr, "rpc_err": rpc.stderr}
+    out = {
+        "startup": startup.stdout + startup.stderr,
+        "rpc_err": rpc.stderr,
+        # The copy fallback is a different file; it must still be this one.
+        "expected_skill": expected_skill.resolve(),
+    }
     for line in rpc.stdout.splitlines():
         try:
             msg = json.loads(line)
@@ -271,7 +278,6 @@ def test_live_pi_loads_tool_command_and_skill_once() -> None:
         print("skip test_live_pi_loads_tool_command_and_skill_once: pi not on PATH")
         return
     entry = str((EXTENSIONS / "tiltrank.ts").resolve())
-    skill_md = (ROOT / ".claude/skills/tiltrank/SKILL.md").resolve()
     for source in (ROOT, EXTENSIONS):
         with tempfile.TemporaryDirectory() as tmp:
             got = pi_session(pi, source, pathlib.Path(tmp))
@@ -291,7 +297,7 @@ def test_live_pi_loads_tool_command_and_skill_once() -> None:
             skills = [c for c in commands if c["name"] == "skill:tiltrank"]
             assert len(skills) == 1, (where, skills)
             loaded = pathlib.Path(skills[0]["sourceInfo"]["path"]).resolve()
-            assert loaded == skill_md, (where, loaded)
+            assert loaded == got["expected_skill"], (where, loaded)
             tools = [t for t in got["probe"]["tools"] if t["name"] == "tiltrank"]
             assert len(tools) == 1 and tools[0]["path"] == entry, (where, tools)
             # The AskUserQuestion shape plus the auto-cancel timeout. A schema
