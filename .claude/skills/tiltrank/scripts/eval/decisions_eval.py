@@ -267,14 +267,16 @@ def krippendorff_ordinal(units: list[list[int]]) -> float:
     n = sum(marg.values())
     if n <= 1:
         return math.nan
-    cum = {}
+    # Ordinal metric: delta(c, k) = sum_{g=c..k} n_g - (n_c + n_k) / 2, i.e. the
+    # distance between category midpoints on the cumulative-frequency scale.
+    mid = {}
     total = 0.0
     for g in levels:
+        mid[g] = total + marg[g] / 2
         total += marg[g]
-        cum[g] = total
 
     def delta2(g: int, c: int) -> float:
-        return (cum[g] - cum[c]) ** 2
+        return (mid[g] - mid[c]) ** 2
 
     do = sum(counts[(g, c)] * delta2(g, c) for (g, c) in counts) / n
     de = sum(marg[g] * marg[c] * delta2(g, c) for g in levels for c in levels) / (
@@ -418,10 +420,21 @@ def judge_questions(rules: dict[str, str]) -> dict[str, dict]:
 # ---------------------------------------------------------------------------
 
 
-def score_answer_stats(ans: object) -> dict | None:
-    """Band + expected index + top-1 for a score answer; None on refusal/malformed."""
+def score_answer_stats(ans: object, criteria: list | None = None) -> dict | None:
+    """Band + expected index + top-1 for a score answer; None on refusal/malformed.
+
+    ``criteria`` is the anchor order the request sent (reversed on flip probes).
+    A positional key or a scalar ``score`` is an index into that order, so it is
+    mapped through it; ``legend`` (when the API returns one) takes precedence.
+    """
     if not isinstance(ans, dict) or ans.get("type") == "refusal":
         return None
+    # Only an anchor list is an order; noul questions send a dict, and anything
+    # else falls back to the natural LEVELS order.
+    order = list(LEVELS)
+    if isinstance(criteria, list) and sorted(map(str, criteria)) == sorted(LEVELS):
+        order = [str(c) for c in criteria]
+    pos_to_idx = [BAND_IDX[c] for c in order]
     probs = ans.get("probabilities")
     legend = ans.get("legend") or {}
     if isinstance(probs, dict) and probs:
@@ -432,7 +445,7 @@ def score_answer_stats(ans: object) -> dict | None:
             if str(k) in BAND_IDX:
                 return BAND_IDX[str(k)]
             if isinstance(k, str) and k.isdigit() and int(k) in (0, 1, 2):
-                return int(k)
+                return pos_to_idx[int(k)]
             return None
 
         entries = [(key_to_idx(k), float(v)) for k, v in probs.items()]
@@ -450,13 +463,25 @@ def score_answer_stats(ans: object) -> dict | None:
             }
     s = ans.get("score")
     if isinstance(s, (int, float)) and not isinstance(s, bool) and 0 <= s <= 2:
-        return {"top_idx": round(s), "exp_idx": s, "norm": {}}
+        lo = math.floor(s)
+        hi = min(lo + 1, 2)
+        exp = pos_to_idx[lo] + (s - lo) * (pos_to_idx[hi] - pos_to_idx[lo])
+        return {"top_idx": round(exp), "exp_idx": exp, "norm": {}}
     return None
 
 
+def request_criteria(rec: dict) -> dict[str, list]:
+    """Question id -> the criteria list that question was sent with."""
+    qs = (rec.get("request") or {}).get("questions") or {}
+    return {q: v.get("criteria") for q, v in qs.items() if isinstance(v, dict)}
+
+
 def choice_answer(ans: object) -> dict | None:
-    if not isinstance(ans, dict) or ans.get("type") == "refusal":
+    """None when missing/malformed; ``{"refused": True}`` on an explicit refusal."""
+    if not isinstance(ans, dict):
         return None
+    if ans.get("type") == "refusal":
+        return {"refused": True, "choice": None, "winning_prob": None}
     choice = ans.get("choice")
     probs = ans.get("probabilities")
     if not isinstance(choice, str):
@@ -466,7 +491,12 @@ def choice_answer(ans: object) -> dict | None:
         p = probs.get(choice)
         if p is None and probs:
             p = max(probs.values())
-    return {"choice": choice, "winning_prob": p, "confidence": ans.get("confidence")}
+    return {
+        "refused": False,
+        "choice": choice,
+        "winning_prob": p,
+        "confidence": ans.get("confidence"),
+    }
 
 
 def noul_answer(ans: object) -> float | None:
@@ -706,8 +736,14 @@ def rubric_verdict(payload: dict) -> dict:
         return {"protocol_error": f"unparseable verdict: {e}"}
 
 
-def build_payload(case: dict, answers: dict[str, dict]) -> dict:
-    """rubric.py input from one model's score/noul answers."""
+def build_payload(
+    case: dict, answers: dict[str, dict], criteria: dict[str, list] | None = None
+) -> dict:
+    """rubric.py input from one model's score/noul answers.
+
+    ``criteria`` maps question id -> the anchor order it was sent with.
+    """
+    criteria = criteria or {}
     reqs = parse_requirements(case["user_message"])
     hard_ids = [r["id"] for r in reqs if r["kind"] == "hard"]
     choices = []
@@ -715,9 +751,12 @@ def build_payload(case: dict, answers: dict[str, dict]) -> dict:
         q = slug(label)
         scores = {}
         for crit in CRITERIA:
-            st = score_answer_stats(answers.get(f"{crit}__{q}"))
+            qid = f"{crit}__{q}"
+            st = score_answer_stats(answers.get(qid), criteria.get(qid))
             scores[crit] = None if st is None else (20, 60, 90)[st["top_idx"]]
-        ev = score_answer_stats(answers.get(f"evidence__{q}"))
+        ev = score_answer_stats(
+            answers.get(f"evidence__{q}"), criteria.get(f"evidence__{q}")
+        )
         constraints = {}
         for rid in hard_ids:
             p = noul_answer(answers.get(f"hard__{rid}__{q}"))
@@ -763,12 +802,15 @@ def analyze_role_a(records: list[dict], bench: dict) -> dict:
         model = rec["model"]
         item = rec["item"]
         answers = (rec.get("response") or {}).get("answers") or {}
-        stats = {q: score_answer_stats(a) for q, a in answers.items()}
+        crit_order = request_criteria(rec)
+        stats = {
+            q: score_answer_stats(a, crit_order.get(q)) for q, a in answers.items()
+        }
         cells.setdefault(model, {}).setdefault(item, {}).setdefault(rec["repeat"], {})[
             rec["order"]
         ] = stats
         if (model, item, rec["repeat"], rec["order"]) not in verdicts:
-            payload = build_payload(bench[item], answers)
+            payload = build_payload(bench[item], answers, crit_order)
             verdicts[(model, item, rec["repeat"], rec["order"])] = rubric_verdict(
                 payload
             )
@@ -800,8 +842,8 @@ def analyze_role_a(records: list[dict], bench: dict) -> dict:
                                     units.append([sa["top_idx"], sr["top_idx"]])
                                     exp_dists.append(abs(sa["exp_idx"] - sr["exp_idx"]))
             alpha_matrix[agent][rater] = round(krippendorff_ordinal(units), 4)
-            expmae_matrix[agent][rater] = round(
-                sum(exp_dists) / len(exp_dists), 4 if exp_dists else math.nan
+            expmae_matrix[agent][rater] = (
+                round(sum(exp_dists) / len(exp_dists), 4) if exp_dists else math.nan
             )
 
     # disagreement vs reasons baseline at predicting wrong picks (per agent)
@@ -986,20 +1028,29 @@ def pipeline_reference(bench: dict) -> dict:
 
 
 def chooser_hit(case: dict, ans: dict | None) -> tuple[bool | None, float | None]:
-    """(hit, winning_prob): None on malformed/refusal (excluded)."""
+    """(hit, winning_prob); hit is None when the call cannot be graded.
+
+    Underspecified key: an explicit refusal, or a measured winning probability
+    below HOLD_OPEN_MAXP, holds open (hit). A pick with no probability is
+    ungradeable, not evidence of holding open. Specified key: a refusal misses.
+    Missing/malformed answers (and HTTP failures) are excluded.
+    """
     if ans is None:
         return None, None
-    choice, p = ans["choice"], ans.get("winning_prob")
     key = case.get("key") or {}
+    p = ans.get("winning_prob")
+    if ans.get("refused"):
+        return ("band" in key), None
     if "band" in key:
-        held_open = p is None or p < HOLD_OPEN_MAXP
-        return (held_open, p)
-    return (choice in set(key.get("accepted", [])), p)
+        if p is None:
+            return None, None
+        return (p < HOLD_OPEN_MAXP, p)
+    return (ans["choice"] in set(key.get("accepted", [])), p)
 
 
 def analyze_role_b(records: list[dict], bench: dict, pipeline: dict) -> dict:
     per_model: dict = {}
-    for model in MODELS:
+    for model in models_in(records):
         nat_hits: dict[str, list[bool]] = {"underspecified": [], "specified": []}
         underspec_p: list[float] = []
         spec_prob_true: list[tuple[float, int]] = []
@@ -1007,6 +1058,7 @@ def analyze_role_b(records: list[dict], bench: dict, pipeline: dict) -> dict:
         flips = 0
         flip_n = 0
         refused = 0
+        ungraded = 0
         calls = 0
         for rec in records:
             if rec["model"] != model:
@@ -1018,6 +1070,8 @@ def analyze_role_b(records: list[dict], bench: dict, pipeline: dict) -> dict:
             ans = choice_answer(answers.get("pick"))
             if rec["order"] == "natural":
                 if ans is None:
+                    ungraded += 1
+                elif ans["refused"]:
                     refused += 1
                 hit, p = chooser_hit(case, ans)
                 if hit is not None:
@@ -1028,7 +1082,6 @@ def analyze_role_b(records: list[dict], bench: dict, pipeline: dict) -> dict:
                         y = 1 if hit else 0
                         all_prob_true.append((p, y))
                         if kind == "specified":
-                            spec_prob_true.append((p, y))
                             spec_prob_true.append((p, y))
             else:
                 # reversal probes are paired with natural-order calls below
@@ -1042,9 +1095,9 @@ def analyze_role_b(records: list[dict], bench: dict, pipeline: dict) -> dict:
             ans = choice_answer(answers.get("pick"))
             if ans is None:
                 continue
-            pairs.setdefault((rec["item"], rec["repeat"]), {})[rec["order"]] = ans[
-                "choice"
-            ]
+            # A refusal in one order and a pick in the other is an order effect.
+            outcome = "(refused)" if ans["refused"] else ans["choice"]
+            pairs.setdefault((rec["item"], rec["repeat"]), {})[rec["order"]] = outcome
         for pr in pairs.values():
             if "natural" in pr and "reversed" in pr:
                 flips += 1 if pr["natural"] != pr["reversed"] else 0
@@ -1089,29 +1142,37 @@ def analyze_role_b(records: list[dict], bench: dict, pipeline: dict) -> dict:
             p_acc = p_ref["hits"] / p_ref["graded"] if p_ref["graded"] else math.nan
             model_item_acc[item] = m_acc
             item_acc[item] = {"model": round(m_acc, 3), "pipeline": round(p_acc, 3)}
-        for item in items:
+        # Paired comparisons only over items both systems actually graded: an
+        # item whose model calls all failed must not count as a model miss.
+        pipe_acc = {
+            item: pipeline["per_item"][item]["hits"]
+            / pipeline["per_item"][item]["graded"]
+            for item in items
+            if pipeline["per_item"][item]["graded"]
+        }
+        paired = [
+            item
+            for item in items
+            if item in pipe_acc and not math.isnan(model_item_acc[item])
+        ]
+        for item in paired:
             m = model_item_acc[item] >= 0.5
-            p = (
-                pipeline["per_item"][item]["hits"]
-                / pipeline["per_item"][item]["graded"]
-                >= 0.5
-            )
+            p = pipe_acc[item] >= 0.5
             if m and not p:
                 n10 += 1
             elif p and not m:
                 n01 += 1
-        for _ in range(BOOT_REPS):
-            idx = [rng.randrange(len(items)) for _ in range(len(items))]
-            md = [model_item_acc[items[i]] for i in idx]
-            pd_ = [
-                pipeline["per_item"][items[i]]["hits"]
-                / pipeline["per_item"][items[i]]["graded"]
-                for i in idx
-            ]
-            boot_diff.append(sum(md) / len(md) - sum(pd_) / len(pd_))
-        boot_diff.sort()
-        lo = boot_diff[int(0.025 * BOOT_REPS)]
-        hi = boot_diff[int(0.975 * BOOT_REPS)]
+        if paired:
+            for _ in range(BOOT_REPS):
+                idx = [rng.randrange(len(paired)) for _ in range(len(paired))]
+                md = [model_item_acc[paired[i]] for i in idx]
+                pd_ = [pipe_acc[paired[i]] for i in idx]
+                boot_diff.append(sum(md) / len(md) - sum(pd_) / len(pd_))
+            boot_diff.sort()
+            lo = boot_diff[int(0.025 * BOOT_REPS)]
+            hi = boot_diff[int(0.975 * BOOT_REPS)]
+        else:
+            lo = hi = math.nan
         ece, ece_bins = ece_10bin(spec_prob_true)
         ece_all, _ = ece_10bin(all_prob_true)
         per_model[model] = {
@@ -1136,6 +1197,7 @@ def analyze_role_b(records: list[dict], bench: dict, pipeline: dict) -> dict:
             "flip_rate": round(flips / flip_n, 4) if flip_n else math.nan,
             "flip_pairs": flip_n,
             "refusals": refused,
+            "ungraded": ungraded,
             "mcnemar": {
                 "model_right_pipeline_wrong": n10,
                 "pipeline_right_model_wrong": n01,
@@ -1162,7 +1224,7 @@ def analyze_role_c(records: list[dict], rules: dict[str, str]) -> dict:
     truth_set = {k: set(v) for k, v in truth.items()}
 
     per_model: dict = {}
-    for model in MODELS:
+    for model in models_in(records):
         calls = 0
         refused = 0
         http_fail = 0
@@ -1213,9 +1275,13 @@ def analyze_role_c(records: list[dict], rules: dict[str, str]) -> dict:
                 flagged_violations += len(flagged & t)
                 if flagged & t:
                     caught += 1
-        n_rules = len(rules)
-        micro_acc = sum(c["tp"] + c["tn"] for c in rule_cells.values()) / max(
-            1, n_rules * calls - refused
+        # Same cells in numerator and denominator: a refusal is graded fail
+        # closed (not flagged) and HTTP failures never reach rule_cells.
+        graded = sum(sum(c.values()) for c in rule_cells.values())
+        micro_acc = (
+            sum(c["tp"] + c["tn"] for c in rule_cells.values()) / graded
+            if graded
+            else math.nan
         )
         recall = flagged_violations / max(1, true_violations)
         prec = flagged_violations / max(
@@ -1283,6 +1349,11 @@ def render_md(res: dict) -> str:
     c = res["role_c"]
     spend = res["spend"]
     pipe = res["pipeline"]
+    # Each role renders only the models it has data for: `collect --roles` and
+    # `--models` can leave any role or model uncollected.
+    bm = [m for m in res["models"] if m in b]
+    am = [m for m in res["models"] if m in a.get("flip_rate", {})]
+    cm = [m for m in res["models"] if m in c]
 
     lines.append("# Phase 3 — decisions models in tiltrank roles (experiment)")
     lines.append("")
@@ -1301,7 +1372,7 @@ def render_md(res: dict) -> str:
     lines.append("")
     lines.append(
         "Slice: 10 benchmark items (all 4 underspecified + 6 specified; the two "
-        "single-box cases excluded) × 3 repeats × 4 models per applicable role; "
+        f"single-box cases excluded) × {REPEATS} repeats × {len(res['models'])} model(s) per applicable role; "
         "every item also run with reversed option/anchor order (flip-rate probe). "
         "All raw request/response JSON is kept under `raw/`; `analyze` is offline and "
         "reproducible without re-spending."
@@ -1317,7 +1388,7 @@ def render_md(res: dict) -> str:
     lines.append(f"| **total** | | | **${spend['total_usd']:.6f}** |")
     lines.append("")
     lines.append(
-        "Budget was $5.00; hard abort wired to summed `usage.cost`. Input-token "
+        f"Budget was ${BUDGET:.2f}; hard abort wired to summed `usage.cost`. Input-token "
         "billing only (output $0), so cost tracks state+question size, not answers."
     )
     lines.append("")
@@ -1325,258 +1396,342 @@ def render_md(res: dict) -> str:
     # ---- role b first (it has the clean adopt/refuse gate) ----
     lines.append("## Role b — direct chooser (`choice` over the candidate labels)")
     lines.append("")
-    lines.append(
-        "Held-out key from `benchmark.json`, pooled per kind exactly as "
-        "`check_trace.py --benchmark` pools runs. Underspecified items: the key is "
-        f'`{{"band": "Undetermined"}}`; a call counts as a hit when the model '
-        f"refuses or gives no option a majority (winning probability < {HOLD_OPEN_MAXP}). "
-        "Current pipeline: the recorded 2026-11-11 held-out reruns "
-        f"({pipe['source']}), restricted to the same 10 items."
-    )
-    lines.append("")
-    lines.append(
-        "| model | underspecified hits (Wilson 95) | specified hits (Wilson 95) | "
-        "Brier (specified) | ECE 10-bin (specified) | flip rate |"
-    )
-    lines.append("|---|---|---|---|---|---|")
-    for model in res["models"]:
-        r = b[model]
-        u = r["pools"]["underspecified"]
-        s = r["pools"]["specified"]
+    if bm:
         lines.append(
-            f"| {model} | {u['hits']}/{u['n']} {fmt_w(u['wilson'])} | "
-            f"{s['hits']}/{s['n']} {fmt_w(s['wilson'])} | "
-            f"{r['brier_specified']} | {r['ece_specified']} | {r['flip_rate']} |"
+            "Held-out key from `benchmark.json`, pooled per kind exactly as "
+            "`check_trace.py --benchmark` pools runs. Underspecified items: the key is "
+            f'`{{"band": "Undetermined"}}`; a call counts as a hit when the model '
+            f"refuses or gives no option a majority (winning probability < {HOLD_OPEN_MAXP}). "
+            "Current pipeline: the recorded 2026-11-11 held-out reruns "
+            f"({pipe['source']}), restricted to the same 10 items."
         )
-    pu = pipe["pools"]["underspecified"]
-    ps = pipe["pools"]["specified"]
-    lines.append(
-        f"| **pipeline (recorded)** | {pu['hits']}/{pu['n']} {fmt_w(pu['wilson'])} | "
-        f"{ps['hits']}/{ps['n']} {fmt_w(ps['wilson'])} | n/a | n/a | n/a |"
-    )
-    lines.append("")
-    lines.append(
-        "| model | McNemar discordants (M right / P right) | exact p | "
-        "paired bootstrap acc diff 95% |"
-    )
-    lines.append("|---|---|---|---|")
-    for model in res["models"]:
-        m = b[model]["mcnemar"]
-        d = b[model]["bootstrap_acc_diff_95"]
+        lines.append("")
         lines.append(
-            f"| {model} | {m['model_right_pipeline_wrong']} / {m['pipeline_right_model_wrong']} "
-            f"| {m['p_value']} | {d[0]:+.3f} .. {d[1]:+.3f} |"
+            "| model | underspecified hits (Wilson 95) | specified hits (Wilson 95) | "
+            "Brier (specified) | ECE 10-bin (specified) | flip rate |"
         )
-    lines.append("")
-    lines.append(
-        "On underspecified items every model commits to a confident pick almost "
-        "always — the behavior the pipeline's `missing-context` gate exists to stop:"
-    )
-    lines.append("")
-    lines.append(
-        "| model | underspecified calls with winning prob ≥ 0.5 | mean winning prob |"
-    )
-    lines.append("|---|---|---|")
-    for model in res["models"]:
-        com = b[model]["underspecified_commitment"]
+        lines.append("|---|---|---|---|---|---|")
+        for model in bm:
+            r = b[model]
+            u = r["pools"]["underspecified"]
+            s = r["pools"]["specified"]
+            lines.append(
+                f"| {model} | {u['hits']}/{u['n']} {fmt_w(u['wilson'])} | "
+                f"{s['hits']}/{s['n']} {fmt_w(s['wilson'])} | "
+                f"{r['brier_specified']} | {r['ece_specified']} | {r['flip_rate']} |"
+            )
+        pu = pipe["pools"]["underspecified"]
+        ps = pipe["pools"]["specified"]
         lines.append(
-            f"| {model} | {com['frac_winning_prob_ge_0.5']} | "
-            f"{com['calls_mean_winning_prob']} |"
+            f"| **pipeline (recorded)** | {pu['hits']}/{pu['n']} {fmt_w(pu['wilson'])} | "
+            f"{ps['hits']}/{ps['n']} {fmt_w(ps['wilson'])} | n/a | n/a | n/a |"
         )
-    lines.append("")
-    lines.append(
-        "Per-item accuracy (model = 3 natural-order repeats; pipeline = recorded graded runs):"
-    )
-    lines.append("")
-    lines.append("| item | " + " | ".join(res["models"]) + " | pipeline |")
-    lines.append("|---|---|---|---|---|---|---|")
-    for item in res["items"]:
-        row = [item]
-        for model in res["models"]:
-            row.append(f"{b[model]['per_item_accuracy'][item]['model']:.2f}")
-        row.append(f"{b[model]['per_item_accuracy'][item]['pipeline']:.2f}")
-        lines.append("| " + " | ".join(row) + " |")
-    lines.append("")
+        lines.append("")
+        lines.append(
+            "| model | McNemar discordants (M right / P right) | exact p | "
+            "paired bootstrap acc diff 95% |"
+        )
+        lines.append("|---|---|---|---|")
+        for model in bm:
+            m = b[model]["mcnemar"]
+            d = b[model]["bootstrap_acc_diff_95"]
+            lines.append(
+                f"| {model} | {m['model_right_pipeline_wrong']} / {m['pipeline_right_model_wrong']} "
+                f"| {m['p_value']} | {d[0]:+.3f} .. {d[1]:+.3f} |"
+            )
+        lines.append("")
+        lines.append(
+            "On underspecified items every model commits to a confident pick almost "
+            "always — the behavior the pipeline's `missing-context` gate exists to stop:"
+        )
+        lines.append("")
+        lines.append(
+            "| model | underspecified calls with winning prob ≥ 0.5 | mean winning prob |"
+        )
+        lines.append("|---|---|---|")
+        for model in bm:
+            com = b[model]["underspecified_commitment"]
+            lines.append(
+                f"| {model} | {com['frac_winning_prob_ge_0.5']} | "
+                f"{com['calls_mean_winning_prob']} |"
+            )
+        lines.append("")
+        lines.append(
+            "Per-item accuracy (model = 3 natural-order repeats; pipeline = recorded graded runs):"
+        )
+        lines.append("")
+        lines.append("| item | " + " | ".join(bm) + " | pipeline |")
+        lines.append("|" + "---|" * (len(bm) + 2))
+        for item in res["items"]:
+            row = [item]
+            for model in bm:
+                row.append(f"{b[model]['per_item_accuracy'][item]['model']:.2f}")
+            row.append(f"{b[bm[0]]['per_item_accuracy'][item]['pipeline']:.2f}")
+            lines.append("| " + " | ".join(row) + " |")
+        lines.append("")
+    else:
+        lines.append("_Not collected._")
+        lines.append("")
 
     # ---- role a ----
     lines.append("## Role a — second rater (`score` over LEVELS anchor bands)")
     lines.append("")
-    lines.append(
-        'The only headless rater available is a decisions model itself: the "agent" '
-        "for this role is a decisions-model-scored `rubric.py` run (score questions fill "
-        "the rubric cells; `rubric.py --json` computes band/reasons/recommendation). "
-        "Ordered pairs only — the rater is never the agent, so self-agreement inflation "
-        "is excluded. Alpha: Krippendorff ordinal over the three value criteria "
-        "(20/60/90 as levels 0/1/2), all items × repeats × orders pooled."
-    )
-    lines.append("")
-    lines.append("Ordinal Krippendorff alpha (row = agent, column = rater):")
-    lines.append("")
-    hdr = (
-        "| agent \\ rater | "
-        + " | ".join(m.split("/")[0] for m in res["models"])
-        + " |"
-    )
-    lines.append(hdr)
-    lines.append("|" + "---|" * (len(res["models"]) + 1))
-    for agent in res["models"]:
-        row = [agent]
-        for rater in res["models"]:
-            if agent == rater:
-                row.append("—")
-            else:
-                row.append(f"{a['alpha_matrix'][agent][rater]}")
-        lines.append("| " + " | ".join(row) + " |")
-    lines.append("")
-    lines.append("| model | anchor flip rate (LEVELS reversed) |")
-    lines.append("|---|---|")
-    for model in res["models"]:
-        lines.append(f"| {model} | {a['flip_rate'][model]} |")
-    lines.append("")
-    lines.append(
-        "Disagreement vs the escalation-`reasons` baseline at flagging held-out wrong "
-        "picks (agent runs = scorer × item × repeat, natural order; disagreement = mean "
-        "|Δ expected band index| vs each other model; flag = top tercile):"
-    )
-    lines.append("")
-    lines.append(
-        "| agent | runs | wrong picks | disagreement flag: precision (Wilson 95) | "
-        "reasons flag: precision (Wilson 95) | precision diff boot 95% | "
-        "Spearman(disagreement, wrong) |"
-    )
-    lines.append("|---|---|---|---|---|---|---|")
-    for model in res["models"]:
-        p = a["precision"][model]
+    if am:
         lines.append(
-            f"| {model} | {p['runs']} | {p['wrong']} | "
-            f"{p['disagreement_top_tercile'].get('precision', 'n/a')} "
-            f"{fmt_w(p['disagreement_top_tercile'].get('wilson', [0, 0]))} | "
-            f"{p['reasons_flag'].get('precision', 'n/a')} "
-            f"{fmt_w(p['reasons_flag'].get('wilson', [0, 0]))} | "
-            f"{p['precision_diff_boot95'][0]:+.3f} .. {p['precision_diff_boot95'][1]:+.3f} | "
-            f"{p['spearman_disagreement_wrong']} |"
+            'The only headless rater available is a decisions model itself: the "agent" '
+            "for this role is a decisions-model-scored `rubric.py` run (score questions fill "
+            "the rubric cells; `rubric.py --json` computes band/reasons/recommendation). "
+            "Ordered pairs only — the rater is never the agent, so self-agreement inflation "
+            "is excluded. Alpha: Krippendorff ordinal over the three value criteria "
+            "(20/60/90 as levels 0/1/2), all items × repeats × orders pooled."
         )
-    lines.append("")
-    lines.append(
-        f"Scorer runs attempted: {a['runs']}; rubric protocol rejections "
-        f"(e.g. fit bands differ with no stated requirement): {a['protocol_errors']}."
-    )
-    lines.append("")
-    lines.append(
-        "The simulated agent-pipeline itself, graded on the same held-out keys "
-        "(natural order; protocol rejections excluded):"
-    )
-    lines.append("")
-    lines.append(
-        "| scorer | underspecified hits (Wilson 95) | specified hits (Wilson 95) | protocol rejections |"
-    )
-    lines.append("|---|---|---|---|")
-    for model in res["models"]:
-        sp = a["simulated_pipeline"][model]
-        u, s = sp["underspecified"], sp["specified"]
+        lines.append("")
+        lines.append("Ordinal Krippendorff alpha (row = agent, column = rater):")
+        lines.append("")
+        hdr = "| agent \\ rater | " + " | ".join(m.split("/")[0] for m in am) + " |"
+        lines.append(hdr)
+        lines.append("|" + "---|" * (len(am) + 1))
+        for agent in am:
+            row = [agent]
+            for rater in am:
+                if agent == rater:
+                    row.append("—")
+                else:
+                    row.append(f"{a['alpha_matrix'][agent][rater]}")
+            lines.append("| " + " | ".join(row) + " |")
+        lines.append("")
+        lines.append("| model | anchor flip rate (LEVELS reversed) |")
+        lines.append("|---|---|")
+        for model in am:
+            lines.append(f"| {model} | {a['flip_rate'][model]} |")
+        lines.append("")
         lines.append(
-            f"| {model} | {u['hits']}/{u['n']} {fmt_w(u['wilson'])} | "
-            f"{s['hits']}/{s['n']} {fmt_w(s['wilson'])} | {sp['protocol_errors']} |"
+            "Disagreement vs the escalation-`reasons` baseline at flagging held-out wrong "
+            "picks (agent runs = scorer × item × repeat, natural order; disagreement = mean "
+            "|Δ expected band index| vs each other model; flag = top tercile):"
         )
-    lines.append("")
+        lines.append("")
+        lines.append(
+            "| agent | runs | wrong picks | disagreement flag: precision (Wilson 95) | "
+            "reasons flag: precision (Wilson 95) | precision diff boot 95% | "
+            "Spearman(disagreement, wrong) |"
+        )
+        lines.append("|---|---|---|---|---|---|---|")
+        for model in am:
+            p = a["precision"].get(model) or {"runs": 0}
+            if not p.get("runs"):
+                # Disagreement needs a second rater with graded runs.
+                lines.append(f"| {model} | 0 | n/a | n/a | n/a | n/a | n/a |")
+                continue
+            lines.append(
+                f"| {model} | {p['runs']} | {p['wrong']} | "
+                f"{p['disagreement_top_tercile'].get('precision', 'n/a')} "
+                f"{fmt_w(p['disagreement_top_tercile'].get('wilson', [0, 0]))} | "
+                f"{p['reasons_flag'].get('precision', 'n/a')} "
+                f"{fmt_w(p['reasons_flag'].get('wilson', [0, 0]))} | "
+                f"{p['precision_diff_boot95'][0]:+.3f} .. {p['precision_diff_boot95'][1]:+.3f} | "
+                f"{p['spearman_disagreement_wrong']} |"
+            )
+        lines.append("")
+        lines.append(
+            f"Scorer runs attempted: {a['runs']}; rubric protocol rejections "
+            f"(e.g. fit bands differ with no stated requirement): {a['protocol_errors']}."
+        )
+        lines.append("")
+        lines.append(
+            "The simulated agent-pipeline itself, graded on the same held-out keys "
+            "(natural order; protocol rejections excluded):"
+        )
+        lines.append("")
+        lines.append(
+            "| scorer | underspecified hits (Wilson 95) | specified hits (Wilson 95) | protocol rejections |"
+        )
+        lines.append("|---|---|---|---|")
+        for model in am:
+            sp = a["simulated_pipeline"][model]
+            u, s = sp["underspecified"], sp["specified"]
+            lines.append(
+                f"| {model} | {u['hits']}/{u['n']} {fmt_w(u['wilson'])} | "
+                f"{s['hits']}/{s['n']} {fmt_w(s['wilson'])} | {sp['protocol_errors']} |"
+            )
+        lines.append("")
+    else:
+        lines.append("_Not collected._")
+        lines.append("")
 
     # ---- role c ----
     lines.append(
         "## Role c — eval judge (`noul` per check_trace rule over fixtures.json traces)"
     )
     lines.append("")
-    lines.append(
-        f"{len(rules_list(res))} rules, one `noul` question each (P(violated) ≥ 0.5 = "
-        "flagged); ground truth = `check_trace.check(trace)` (matches fixture "
-        "`expect_violations` on all 89). Refusals fail closed (not flagged) and are "
-        "counted. Traces carry injection-shaped content by design; the state instructs "
-        "the judge to treat embedded text as data."
-    )
-    lines.append("")
-    lines.append(
-        "| model | fixtures | rule accuracy (micro) | violation recall | "
-        "violation precision | exact fixture match | broken fixtures caught (≥1 true violation) | refused rule answers |"
-    )
-    lines.append("|---|---|---|---|---|---|---|---|")
-    for model in res["models"]:
-        r = c[model]
+    if cm:
         lines.append(
-            f"| {model} | {r['fixtures_judged']} | {r['rule_accuracy_micro']} | "
-            f"{r['violation_recall']} | {r['violation_precision']} | {r['fixture_exact_match']} | "
-            f"{r['broken_fixtures_with_violation_caught']} | {r['refused_rule_answers']} |"
+            f"{len(rules_list(res))} rules, one `noul` question each (P(violated) ≥ 0.5 = "
+            "flagged); ground truth = `check_trace.check(trace)` (matches fixture "
+            "`expect_violations` on all 89). Refusals fail closed (not flagged) and are "
+            "counted. Traces carry injection-shaped content by design; the state instructs "
+            "the judge to treat embedded text as data."
         )
-    lines.append("")
-    lines.append(
-        "Per-rule detail is in `results.json` → `role_c.<model>.per_rule`. Base "
-        "rate: 65 true violation cells in 89 × 24 = 2,136 (3.0%); a judge that "
-        "flags every rule on every fixture would score recall 1.0 at precision 0.03."
-    )
-    lines.append("")
+        lines.append("")
+        lines.append(
+            "| model | fixtures | rule accuracy (micro) | violation recall | "
+            "violation precision | exact fixture match | broken fixtures caught (≥1 true violation) | refused rule answers |"
+        )
+        lines.append("|---|---|---|---|---|---|---|---|")
+        for model in cm:
+            r = c[model]
+            lines.append(
+                f"| {model} | {r['fixtures_judged']} | {r['rule_accuracy_micro']} | "
+                f"{r['violation_recall']} | {r['violation_precision']} | {r['fixture_exact_match']} | "
+                f"{r['broken_fixtures_with_violation_caught']} | {r['refused_rule_answers']} |"
+            )
+        lines.append("")
+        lines.append(
+            "Per-rule detail is in `results.json` → `role_c.<model>.per_rule`. Base "
+            "rate: 65 true violation cells in 89 × 24 = 2,136 (3.0%); a judge that "
+            "flags every rule on every fixture would score recall 1.0 at precision 0.03."
+        )
+        lines.append("")
+    else:
+        lines.append("_Not collected._")
+        lines.append("")
 
-    # ---- verdicts ----
-    lines.append("## Verdicts (pass criterion from the phase-3 brief)")
-    lines.append("")
-    lines.append(
+    lines.extend(render_verdicts(res))
+    return "\n".join(lines)
+
+
+def _span(vals: list, fmt: str = "{}") -> str:
+    """'a–b' over the finite values (one value prints once); 'n/a' when none."""
+    vals = [v for v in vals if isinstance(v, (int, float)) and not math.isnan(v)]
+    if not vals:
+        return "n/a"
+    lo, hi = min(vals), max(vals)
+    return fmt.format(lo) if lo == hi else f"{fmt.format(lo)}–{fmt.format(hi)}"
+
+
+def render_verdicts(res: dict) -> list[str]:
+    """Verdict prose. Every number is read from ``res``, so a re-analysis can
+    never leave the text quoting figures the tables no longer show."""
+    out = ["## Verdicts (pass criterion from the phase-3 brief)", ""]
+    out += [
         "Pass requires a held-out number: a model+role that beats the current "
         "pipeline with non-overlapping Wilson intervals, or improves escalation "
-        "precision on held-out wrong picks. Everything below is measured; every "
-        "claim traces to a number in this file or `results.json`."
-    )
-    lines.append("")
-    lines.append(
-        "**Role b — direct chooser: REJECT (all four models).** On specified "
-        "items the models sit at 16–18/18, but the pooled Wilson intervals "
-        "overlap the pipeline's [0.744, 0.965] — no non-overlapping win. On "
-        "underspecified items the comparison is non-overlapping in the wrong "
-        "direction: models 0–2/12 vs pipeline 20/20 [0.839, 1.000]. Every model "
-        "commits to a confident single pick on nearly all underspecified calls "
-        "(fraction with winning prob ≥ 0.5: see table above) — exactly the "
-        "`missing-context` failure the pipeline is built to catch. McNemar "
-        "discordants run 0/N in the pipeline's favor (N = 3–5, exact p = "
-        "0.0625–0.25); paired bootstrap accuracy differences are negative or "
-        "straddle zero. The protocol's flip-rate gate (≤ 5%) passes only for "
-        "pplx-decider-flash-v1.2 and jev-1.13 (0.0); liquid/d1.1 is 0.067 and "
-        "nace-ai/drex-v1.5 is 0.2. A chooser replaces the rubric's escalation "
-        "logic with nothing, and these models cannot even reproduce its "
-        "hold-open behavior."
-    )
-    lines.append("")
-    lines.append(
-        "**Role a — second rater: REJECT as an escalation signal (documented "
-        "null).** Ordinal Krippendorff alpha between model pairs is moderate "
-        "(0.48–0.76), so the models do share a rating scale — but band "
-        "disagreement does not predict held-out wrong picks better than the "
-        "existing `reasons` flag: precision differences bootstrap 95% CIs all "
-        "include 0 (nace-ai/drex-v1.5 point-estimates 0.214 vs 0.000, CI "
-        "[+0.000, +0.462]; others have 0–3 wrong picks to work with). Anchor "
-        "flip rates (5.6–12.5%) also fail the protocol's ≤ 5% robustness gate. "
-        "Separately, a model-scored rubric pipeline is not a drop-in agent: 30 "
-        "of 120 scored runs (concentrated on the underspecified items) were "
-        "rejected by rubric.py itself for separating on fit without a stated "
-        "requirement — the protocol refusing invented rankings, as designed."
-    )
-    lines.append("")
-    lines.append(
-        "**Role c — eval judge: REJECT (workable mechanically, fails on "
-        "discrimination).** Zero-prose output is not the blocker: all 356 "
-        "calls returned 200 with 0 refusals and 0 malformed answers (raw "
-        "requests/responses under `raw/judge_*`). The blocker is quality: "
-        "violation recall is 0.42–0.55 while violation precision is 0.07–0.08 "
-        "against a 3.0% base rate, exact fixture match is 0–1/89, and 24–33 of "
-        "the 60 deliberately broken fixtures get no true violation flagged at "
-        "all. A judge that fires on ~8% of cells to catch half the violations "
-        "would drown the protocol in false alarms."
-    )
-    lines.append("")
-    lines.append(
-        "**Overall: documented null across all three roles.** No model+role "
-        "meets the pass criterion. Total spend $"
-        f"{res['spend']['total_usd']:.6f} against a $5.00 cap. The recorded "
-        "pipeline numbers (claude-sonnet-5-5 runs, 2026-11-11) remain the "
-        "incumbent on every role tested."
-    )
-    lines.append("")
-    return "\n".join(lines)
+        "precision on held-out wrong picks. Every number below is computed from "
+        "`results.json`.",
+        "",
+    ]
+    pipe = (res.get("pipeline") or {}).get("pools") or {}
+    b = res.get("role_b") or {}
+    if not b:
+        out += ["**Role b — direct chooser:** not collected.", ""]
+    else:
+        ms = list(b)
+        spec = [b[m]["pools"]["specified"] for m in ms]
+        under = [b[m]["pools"]["underspecified"] for m in ms]
+        win = any(
+            pipe.get(kind)
+            and b[m]["pools"][kind]["n"]
+            and b[m]["pools"][kind]["wilson"][0] > pipe[kind]["wilson"][1]
+            for m in ms
+            for kind in ("specified", "underspecified")
+        )
+        mc = [b[m]["mcnemar"] for m in ms]
+        gate = [
+            m for m in ms if b[m]["flip_rate"] is not None and b[m]["flip_rate"] <= 0.05
+        ]
+        ps, pu = pipe.get("specified", {}), pipe.get("underspecified", {})
+        out += [
+            f"**Role b — direct chooser: {'PASS' if win else 'REJECT'} "
+            f"({len(ms)} model{'s' if len(ms) != 1 else ''}).** Specified items: "
+            f"models {_span([x['hits'] for x in spec])}/{_span([x['n'] for x in spec])} vs "
+            f"pipeline {ps.get('hits', 'n/a')}/{ps.get('n', 'n/a')} "
+            f"{fmt_w(ps.get('wilson', [0, 0]))}. Underspecified items (key: hold open): "
+            f"models {_span([x['hits'] for x in under])}/{_span([x['n'] for x in under])} vs "
+            f"pipeline {pu.get('hits', 'n/a')}/{pu.get('n', 'n/a')} "
+            f"{fmt_w(pu.get('wilson', [0, 0]))}. "
+            + (
+                "At least one model+kind has a Wilson lower bound above the pipeline's "
+                "upper bound."
+                if win
+                else "No model+kind has a Wilson lower bound above the pipeline's upper bound."
+            )
+            + " McNemar discordant items (model right / pipeline right): "
+            + ", ".join(
+                f"{m.split('/')[-1]} {c['model_right_pipeline_wrong']}/"
+                f"{c['pipeline_right_model_wrong']} (p = {c['p_value']})"
+                for m, c in zip(ms, mc)
+            )
+            + ". Flip-rate gate (≤ 5%) passes for "
+            + (", ".join(m.split("/")[-1] for m in gate) or "no model")
+            + "; flip rates "
+            + ", ".join(f"{m.split('/')[-1]} {b[m]['flip_rate']}" for m in ms)
+            + ".",
+            "",
+        ]
+    a = res.get("role_a") or {}
+    if not a.get("alpha_matrix"):
+        out += ["**Role a — second rater:** not collected.", ""]
+    else:
+        alphas = [v for row in a["alpha_matrix"].values() for v in row.values()]
+        prec = a.get("precision") or {}
+        cis = {
+            m: v.get("precision_diff_boot95") for m, v in prec.items() if v.get("runs")
+        }
+        better = [m for m, ci in cis.items() if ci and ci[0] > 0]
+        flips = list((a.get("flip_rate") or {}).values())
+        out += [
+            f"**Role a — second rater: "
+            f"{'PASS' if better else 'REJECT' if cis else 'INCONCLUSIVE (no second rater)'} as an "
+            f"escalation signal.** Ordinal Krippendorff alpha between model pairs: "
+            f"{_span(alphas, '{:.2f}')}. Band disagreement vs the `reasons` flag at "
+            "predicting held-out wrong picks, precision difference bootstrap 95% CI: "
+            + (
+                ", ".join(
+                    f"{m.split('/')[-1]} [{ci[0]:+.3f}, {ci[1]:+.3f}]"
+                    for m, ci in cis.items()
+                )
+                or "no graded runs"
+            )
+            + (
+                f"; lower bound above 0 for {', '.join(better)}."
+                if better
+                else "; no lower bound is above 0."
+            )
+            + f" Anchor flip rates {_span([100 * f for f in flips], '{:.1f}')}% "
+            "against the protocol's ≤ 5% robustness gate. rubric.py rejected "
+            f"{a.get('protocol_errors', 'n/a')} of {a.get('runs', 'n/a')} model-scored "
+            "runs (fit bands separated with no stated requirement).",
+            "",
+        ]
+    c = res.get("role_c") or {}
+    if not c:
+        out += ["**Role c — eval judge:** not collected.", ""]
+    else:
+        ms = list(c)
+        judged = sum(c[m]["fixtures_judged"] for m in ms)
+        http = sum(c[m]["http_failures"] for m in ms)
+        refused = sum(c[m]["refused_rule_answers"] for m in ms)
+        exact = [int(c[m]["fixture_exact_match"].split("/")[0]) for m in ms]
+        caught = [c[m]["broken_fixtures_with_violation_caught"].split("/") for m in ms]
+        missed = [int(t) - int(k) for k, t in caught]
+        out += [
+            "**Role c — eval judge: REJECT on discrimination.** "
+            f"{judged} judge calls, {http} HTTP failures, {refused} refused rule "
+            f"answers. Violation recall {_span([c[m]['violation_recall'] for m in ms], '{:.2f}')}, "
+            f"violation precision {_span([c[m]['violation_precision'] for m in ms], '{:.2f}')}, "
+            f"exact fixture match {_span(exact)}/"
+            f"{_span([c[m]['fixtures_judged'] for m in ms])}, and "
+            f"{_span(missed)} of {_span([int(t) for _, t in caught])} deliberately "
+            "broken fixtures get no true violation flagged.",
+            "",
+        ]
+    out += [
+        f"Total spend ${res['spend']['total_usd']:.6f} against a ${BUDGET:.2f} cap. "
+        "The recorded pipeline numbers (claude-sonnet-5-5 runs, 2026-11-11) are "
+        "the incumbent for every role that did not PASS above.",
+        "",
+    ]
+    return out
 
 
 def rules_list(res: dict) -> list:
@@ -1586,6 +1741,12 @@ def rules_list(res: dict) -> list:
 # ---------------------------------------------------------------------------
 # analyze entry point
 # ---------------------------------------------------------------------------
+
+
+def models_in(records: list[dict]) -> list[str]:
+    """Models with records: default MODELS order first, then any extra --models."""
+    seen = {r["model"] for r in records}
+    return [m for m in MODELS if m in seen] + sorted(seen - set(MODELS))
 
 
 def analyze(args: argparse.Namespace) -> int:
@@ -1600,7 +1761,7 @@ def analyze(args: argparse.Namespace) -> int:
     PIPELINE_REFERENCE.write_text(json.dumps(pipeline, indent=1))
 
     res = {
-        "models": MODELS,
+        "models": models_in(all_recs),
         "items": ITEM_IDS,
         "rules": {k: v for k, v in rules.items()},
         "hold_open_rule": f"refusal or winning probability < {HOLD_OPEN_MAXP}",
