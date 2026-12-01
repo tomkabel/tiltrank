@@ -189,6 +189,24 @@ development. Extension code lives in this repo at
 `extensions/tiltrank.ts` (single file while it stays small;
 directory with `index.ts` + `package.json` if it grows).
 
+**The manifest is load-bearing.** pi 1.7.0's package loader
+(`dist/core/package-manager.js`, `resolveExtensionEntries` and
+`collectAutoExtensionEntries`) uses `package.json` `pi.extensions` when it
+exists, then `index.ts`, and only then imports every top-level `.ts`/`.js`
+file in the directory. Before `extensions/package.json` had a `pi` key,
+`tiltrank.test.ts` was picked up as an extension. Importing it ran the whole
+node:test suite on every pi start, even `pi --help`, and then startup aborted
+with "does not export a valid factory function". That happened when the
+repo root was the registered package: the root has no `package.json`, so pi
+scanned its conventional `extensions/` directory. Registering `extensions/`
+directly only worked by accident. It has no `extensions/extensions/`, so
+`collectPackageResources` found nothing and pi imported the directory as a
+single module through `package.json` `main`. `pi.extensions:
+["./tiltrank.ts"]` makes both paths load the same single file on purpose. `test_install_contract.py` mirrors that
+discovery order and fails if anything except `tiltrank.ts` would load. When
+`pi` is on PATH, it also asks a real pi over RPC (`get_commands`, isolated
+`--agent-dir`, `--offline`, no model call).
+
 ### What changes
 
 1. **The ask tool must be built.** This is the largest single engineering

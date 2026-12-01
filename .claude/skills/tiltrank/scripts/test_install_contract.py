@@ -8,9 +8,13 @@ guide.
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -114,6 +118,116 @@ def test_porting_doc_quotes_the_current_frontmatter() -> None:
 
     for key in ("version", "description", "allowed-tools"):
         assert field(PORTING, key) == field(SKILL, key), key
+
+
+EXTENSIONS = ROOT / "extensions"
+
+
+def pi_extension_entries(directory: pathlib.Path) -> list[pathlib.Path]:
+    """The files pi would import as extensions from ``directory``.
+
+    Mirrors pi 1.7.0 ``dist/core/package-manager.js``: ``resolveExtensionEntries``
+    (``package.json`` ``pi.extensions``, else ``index.ts``/``index.js``), then
+    ``collectAutoExtensionEntries``, which falls back to every top-level ``.ts``
+    or ``.js`` file except dotfiles and ``node_modules``. Ignore files are not
+    modelled; this repo does not rely on them to hide anything from pi.
+    """
+    pkg = directory / "package.json"
+    if pkg.exists():
+        manifest = json.loads(pkg.read_text(encoding="utf-8")).get("pi")
+        if isinstance(manifest, dict) and isinstance(manifest.get("extensions"), list):
+            found = [(directory / p).resolve() for p in manifest["extensions"]]
+            found = [p for p in found if p.exists()]
+            if found:
+                return found
+    for index in ("index.ts", "index.js"):
+        if (directory / index).exists():
+            return [(directory / index).resolve()]
+    return sorted(
+        p.resolve()
+        for p in directory.iterdir()
+        if p.is_file() and p.suffix in (".ts", ".js") and not p.name.startswith(".")
+    )
+
+
+def bad_pi_entries(directory: pathlib.Path) -> list[str]:
+    """Why pi would fail to start or load the wrong code from ``directory``."""
+    entries = pi_extension_entries(directory)
+    bad = []
+    if [p.name for p in entries] != ["tiltrank.ts"]:
+        bad.append(f"pi would load {[p.name for p in entries]}, not ['tiltrank.ts']")
+    for p in entries:
+        if not re.search(r"^export default function\b", p.read_text("utf-8"), re.M):
+            bad.append(f"{p.name} has no default factory export")
+    return bad
+
+
+def test_pi_loads_only_the_extension() -> None:
+    assert bad_pi_entries(EXTENSIONS) == [], bad_pi_entries(EXTENSIONS)
+
+
+def test_pi_guard_goes_red_without_the_manifest() -> None:
+    """The broken variant: drop the `pi` key and the test file loads again."""
+    with tempfile.TemporaryDirectory() as tmp:
+        broken = pathlib.Path(tmp)
+        for f in EXTENSIONS.glob("*.ts"):
+            shutil.copy(f, broken / f.name)
+        pkg = json.loads((EXTENSIONS / "package.json").read_text(encoding="utf-8"))
+        pkg.pop("pi", None)
+        (broken / "package.json").write_text(json.dumps(pkg), encoding="utf-8")
+        bad = bad_pi_entries(broken)
+        assert any("tiltrank.test.ts" in b for b in bad), bad
+
+
+def test_live_pi_registers_panel_once() -> None:
+    """Ask a real pi, if one is installed. Offline, isolated, no model call."""
+    pi = shutil.which("pi")
+    if pi is None:
+        print("skip test_live_pi_registers_panel_once: pi not on PATH")
+        return
+    for source in (ROOT, EXTENSIONS):
+        with tempfile.TemporaryDirectory() as agent_dir:
+            settings = {"packages": [str(source)]}
+            pathlib.Path(agent_dir, "settings.json").write_text(
+                json.dumps(settings), encoding="utf-8"
+            )
+            base = [pi, "--agent-dir", agent_dir, "--offline", "--no-mcp"]
+
+            def pi_run(args: list[str], stdin: str = "") -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    base + args,
+                    input=stdin,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=120,
+                )
+
+            # The reported failure surfaces on interactive startup, even --help.
+            # A loaded test file also prints node:test results there.
+            startup = pi_run(["--help"])
+            broken = [
+                line
+                for line in (startup.stdout + startup.stderr).splitlines()
+                if "Failed to load extension" in line
+                or re.match(r"# tests \d+|✔ ", line)
+            ]
+            assert broken == [], (str(source), broken)
+            run = pi_run(
+                ["--mode", "rpc", "--no-session", "--no-skills", "-nc"],
+                '{"type":"get_commands"}\n',
+            )
+            commands = []
+            for line in run.stdout.splitlines():
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if msg.get("command") == "get_commands":
+                    commands = msg["data"]["commands"]
+            panels = [c["sourceInfo"]["path"] for c in commands if c["name"] == "panel"]
+            want = str((EXTENSIONS / "tiltrank.ts").resolve())
+            assert panels == [want], (source, panels)
 
 
 if __name__ == "__main__":
