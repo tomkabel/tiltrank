@@ -115,12 +115,15 @@ install is what loads; leaving the clone entry in place does not keep the repo
 as the source.
 
 pi's extension is a separate install, and this repo is not on the pi package
-registry. `pi install` of this repo's root is the wrong directory. The pi
-extension lives in `extensions/`. pi on this machine did not run on 2026-11-01
-(`pi --version` exits `MODULE_NOT_FOUND`). The skills CLI's `pi` agent copies
-into `~/.agents/skills/`, not `~/.pi/agent/skills/`. The three-segment link
-below is the discovery path this repo verified. It was not re-checked against
-a live pi.
+registry. From a clone, run `pi install ./extensions`. The `pi` key in
+`extensions/package.json` names `tiltrank.ts` as the only extension. A
+settings entry that points at the repo root uses the same manifest when pi
+scans `extensions/`. Before that key existed, the repo root path loaded
+`tiltrank.test.ts` too, and startup failed with "does not export a valid
+factory function". The skills CLI's `pi` agent copies into
+`~/.agents/skills/`, not `~/.pi/agent/skills/`. On 2026-12-01, pi 1.7.0 loaded
+`/panel` and `skill:tiltrank` once each through the three-segment link below
+and either package path.
 
 Maintainer checkout, if you are editing this repo rather than installing a
 release:
