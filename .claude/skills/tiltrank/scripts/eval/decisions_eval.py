@@ -702,9 +702,25 @@ def collect(args: argparse.Namespace) -> int:
 
 
 def load_raw(role: str) -> list[dict]:
+    """One record per call. A duplicate call key is an error, never a silent
+    last-file-wins: results must not depend on file names or order."""
     out = []
+    seen: dict[tuple, Path] = {}
     for p in sorted(RAW_DIR.glob(f"{role}_*.json")):
-        out.append(json.loads(p.read_text()))
+        rec = json.loads(p.read_text())
+        key = (
+            rec.get("role", role),
+            rec.get("model"),
+            rec.get("item") or rec.get("fixture"),
+            rec.get("repeat"),
+            rec.get("order"),
+        )
+        if key in seen:
+            raise SystemExit(
+                f"duplicate raw record {key}: {seen[key].name} and {p.name}"
+            )
+        seen[key] = p
+        out.append(rec)
     return out
 
 
@@ -1421,11 +1437,24 @@ def render_md(res: dict) -> str:
                 f"{r['brier_specified']} | {r['ece_specified']} | {r['flip_rate']} |"
             )
         pu = pipe["pools"]["underspecified"]
+        refusal_note = (
+            "Refusals are inside the pools above, not extra calls: a refusal is a "
+            "hit on an underspecified item and a miss on a specified one. "
+            "Ungraded calls (missing/malformed answer, HTTP failure, or a pick "
+            "with no probability on an underspecified item) are excluded. "
+            "Natural-order refusals / ungraded: "
+            + ", ".join(
+                f"{m.split('/')[-1]} {b[m]['refusals']}/{b[m]['ungraded']}" for m in bm
+            )
+            + "."
+        )
         ps = pipe["pools"]["specified"]
         lines.append(
             f"| **pipeline (recorded)** | {pu['hits']}/{pu['n']} {fmt_w(pu['wilson'])} | "
             f"{ps['hits']}/{ps['n']} {fmt_w(ps['wilson'])} | n/a | n/a | n/a |"
         )
+        lines.append("")
+        lines.append(refusal_note)
         lines.append("")
         lines.append(
             "| model | McNemar discordants (M right / P right) | exact p | "
