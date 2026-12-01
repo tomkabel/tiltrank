@@ -522,22 +522,28 @@ def names_option(
     """
     # ponytail: whole-label word match, so "keep our webpack plugins" with a
     # `webpack` option is also a vote; split vote/need by verb if that bites.
-    hay = f"{req.get('text', '')} {req.get('quote', '')}".casefold()
-    if any(
-        re.search(rf"(?<!\w){re.escape(lab.casefold())}(?!\w)", hay)
-        for lab in labels
-        if lab.strip()
-    ):
-        return True
-    return any(
-        re.search(
-            rf"(?<!\w)(?:{_PREFERENCE_CUE})(?!\w)(?:\W+\w+){{0,3}}?\W+"
-            rf"{re.escape(alias.casefold())}{_ALIAS_END}",
-            hay,
-        )
-        for alias in aliases
-        if alias.strip()
-    )
+    # Each field on its own: joined, the end of `text` ran into the first word
+    # of `quote`, so "Prefers Fast" + "we need ..." no longer ended the alias.
+    fields = [str(req.get(k) or "").casefold() for k in ("text", "quote")]
+    labels, aliases = list(labels), list(aliases)
+    for hay in fields:
+        if any(
+            re.search(rf"(?<!\w){re.escape(lab.casefold())}(?!\w)", hay)
+            for lab in labels
+            if lab.strip()
+        ):
+            return True
+        if any(
+            re.search(
+                rf"(?<!\w)(?:{_PREFERENCE_CUE})(?!\w)(?:\W+\w+){{0,3}}?\W+"
+                rf"{re.escape(alias.casefold())}{_ALIAS_END}",
+                hay,
+            )
+            for alias in aliases
+            if alias.strip()
+        ):
+            return True
+    return False
 
 
 def _validate_constraints(

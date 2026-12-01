@@ -1150,6 +1150,12 @@ def test_a_lean_towards_an_option_cannot_separate_fit() -> None:
     # is a vote.
     fast = {**choice("Fast local build", fit_to_constraints=HIGH), "aliases": ["Fast"]}
     slow = choice("Slow remote build", fit_to_constraints=LOW)
+    # text and quote are matched separately: an alias ending `text` is not
+    # followed by the first word of `quote`.
+    split = {**lean, "text": "Prefers Fast", "quote": "we need it quick"}
+    raises(
+        lambda: rank_choices([fast, slow], None, [split]), containing="names an option"
+    )
     for need in (
         "We need fast startup",
         "We prefer fast startup",
