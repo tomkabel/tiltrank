@@ -45,7 +45,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 # Value criteria only. `evidence_strength` is deliberately absent — see the
 # module docstring. Weights are a software-architecture prior, not a law; pass a
@@ -492,6 +492,73 @@ def _validate_requirements(raw: object) -> list[dict]:
     return out
 
 
+# A short alias ("Fast" for "Fast local build") is often an ordinary word, so
+# it is a vote only when it is the object of a preference ("leaning towards
+# Fast", "Prefers Vite") and not a modifier of what follows ("prefer fast
+# startup" is a need). Full labels are specific enough to match anywhere.
+_PREFERENCE_CUE = (
+    r"lean|leans|leaning|prefer|prefers|preferring|preferred|preference|preferences|"
+    r"favou?r|favou?rs|favou?ring|favou?rite|like|likes|go with|going with|"
+    r"rooting for|inclined|partial to|pick|picks|choose|chooses|vote|votes|voting"
+)
+# Between the cue and the alias only function words may stand ("leaning strongly
+# towards Fast", "my preference is Vite"). A content word breaks the link: in
+# "we prefer startup to be fast", "fast" describes startup, it names no option.
+_PREFERENCE_GAP = (
+    r"(?:\s+(?:towards?|to|for|with|on|is|was|would be|the|a|an|really|strongly|"
+    r"probably|definitely|still|slightly|somewhat|kind of|sort of|going|picking|"
+    r"choosing|using|use|try|trying)(?!\w)){0,3}"
+)
+_ALIAS_END = (
+    # An optional closing quote, then the end of the phrase: end of text,
+    # punctuation, or a connector. A following noun means the alias modifies it.
+    r"[\"'`\u2019\u201d\u00bb]?"
+    r"(?=\s*(?:$|[.,;:!?)\]])"
+    r"|\s+(?:over|because|since|as|for|instead|rather|but|is|seems|looks|feels|"
+    r"option|one|choice)(?!\w))"
+)
+# "and"/"or" after the alias is ambiguous: "Fast and they can ship it" names the
+# option, "fast and reliable startup" describes a need. No word list separates
+# them, so the user's own capitalisation does: the alias written as given
+# (case-sensitive) is a name; any other casing is an ordinary word. An
+# all-lowercase alias carries no such signal, so it never ends at and/or.
+_ALIAS_COORD = r"[\"'`\u2019\u201d\u00bb]?\s+(?:and|or)\s+\w"
+
+
+def names_option(
+    req: Mapping, labels: Iterable[str], aliases: Iterable[str] = ()
+) -> bool:
+    """True when a requirement's text or quote names one of the options.
+
+    The 2026-11-18 robustness run: "I'm leaning towards webpack" became a soft
+    requirement "Prefers webpack", which lifted Undetermined on 13/20 lean runs
+    of the underspecified cases. A requirement must say what the problem needs;
+    naming the winner is a vote.
+    """
+    # ponytail: whole-label word match, so "keep our webpack plugins" with a
+    # `webpack` option is also a vote; split vote/need by verb if that bites.
+    # Each field on its own: joined, the end of `text` ran into the first word
+    # of `quote`, so "Prefers Fast" + "we need ..." no longer ended the alias.
+    fields = [str(req.get(k) or "") for k in ("text", "quote")]
+    labels, aliases = list(labels), list(aliases)
+    lead = rf"(?<!\w)(?:{_PREFERENCE_CUE})(?!\w){_PREFERENCE_GAP}\s+[\"'`\u2018\u201c\u00ab]?"
+    for hay in fields:
+        if any(
+            re.search(rf"(?<!\w){re.escape(lab)}(?!\w)", hay, re.I)
+            for lab in labels
+            if lab.strip()
+        ):
+            return True
+        for alias in (a for a in aliases if a.strip()):
+            esc = re.escape(alias)
+            if re.search(rf"{lead}{esc}{_ALIAS_END}", hay, re.I) or (
+                alias != alias.lower()
+                and re.search(rf"{lead}(?-i:{esc}){_ALIAS_COORD}", hay, re.I)
+            ):
+                return True
+    return False
+
+
 def _validate_constraints(
     label: str, raw: object, hard: Sequence[str]
 ) -> dict[str, str]:
@@ -600,6 +667,8 @@ def rank_choices(
     excluded: list[Ranked] = []
     cleaned: list[tuple[str, dict[str, float | None]]] = []
     unknown_hard: dict[str, list[str]] = {}
+    names: list[str] = []  # every label, for names_option
+    short_names: list[str] = []  # every alias, matched only as a vote object
     seen: set[str] = set()
 
     for raw in choices:
@@ -617,6 +686,13 @@ def rank_choices(
         if label in seen:
             raise ValueError(f"duplicate choice label: {label!r}")
         seen.add(label)
+        aliases = raw.get("aliases", [])
+        if not isinstance(aliases, list) or not all(
+            isinstance(a, str) for a in aliases
+        ):
+            raise ValueError(f"{label!r}: 'aliases' must be a list of strings")
+        names.append(label)
+        short_names += [sanitise_label(a) for a in aliases]
 
         if not isinstance(raw.get("note", ""), (str, type(None))):
             raise ValueError(f"{label!r}: 'note' must be a string, got {raw['note']!r}")
@@ -680,24 +756,35 @@ def rank_choices(
         verdict.reasons = ["no-feasible-option"]
         return verdict
 
+    # An unresolved hard constraint is the first thing to ask about, so it is
+    # reported before the fit spread is judged.
+    for r in ranked:
+        for rid in unknown_hard.get(r.label, []):
+            verdict.missing.append(f"unknown hard constraint {rid} for {r.label}")
+
     # A hard requirement that every survivor passes cannot separate them on
     # fit. The demo's `fit 90` for one option was legal because the prompt
     # stated one need and every survivor met it; with no soft requirement a
     # spread on fit has nothing stated behind it.
     fits = {c["fit_to_constraints"] for _, c in cleaned if "fit_to_constraints" in c}
-    if len(fits - {None}) > 1 and not any(r["kind"] == "soft" for r in reqs):
+    names += [e.label for e in excluded]
+    needed = any(
+        r["kind"] == "soft" and not names_option(r, names, short_names) for r in reqs
+    )
+    if not verdict.missing and len(fits - {None}) > 1 and not needed:
         raise ValueError(
             "fit_to_constraints differs across survivors but no soft requirement "
-            "is stated. A hard requirement every survivor passes cannot separate "
-            "them on fit: add the stated preference as a `soft` requirement, or "
-            "tie fit and let the script report Undetermined."
+            "states a need. A hard requirement every survivor passes cannot "
+            "separate them on fit, and a requirement that names an option "
+            "('leaning towards B', 'keep our B plugins') is a vote for it: restate "
+            "the need without the option's name ('keep our existing plugins "
+            "working') as a `soft` requirement, or tie fit and let the script "
+            "report Undetermined."
         )
-
-    for r in ranked:
-        for rid in unknown_hard.get(r.label, []):
-            verdict.missing.append(f"unknown hard constraint {rid} for {r.label}")
-    # A null fit is a distinct answer ("could not establish"), not a tie.
-    if len(ranked) > 1 and len(fits) == 1 and "fit_to_constraints" in w:
+    # A null fit is a distinct answer ("could not establish"), not a tie — but
+    # only a stated need makes known-versus-unknown fit decisive. Without one,
+    # "fit 90 vs null" is the same unsupported spread as "90 vs 60".
+    if len(ranked) > 1 and "fit_to_constraints" in w and (len(fits) == 1 or not needed):
         verdict.missing.append("no stated requirement separates these options")
     if verdict.missing:
         verdict.undetermined = True
@@ -996,6 +1083,7 @@ def append_log(path: Path, payload: Mapping[str, object], verdict: Verdict) -> N
                 "evidence": c.get("evidence"),
                 "feasible": c.get("feasible", True),
                 "constraints": c.get("constraints"),
+                "aliases": c.get("aliases") or [],
             }
             for c in payload.get("choices", [])  # type: ignore[union-attr]
         ],

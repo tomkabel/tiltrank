@@ -1086,16 +1086,118 @@ def test_fit_spread_needs_a_soft_requirement() -> None:
         containing="no soft requirement",
     )
     raises(
-        lambda: rank_choices(DEMO_PAYLOAD["choices"], None, [HARD]),
+        lambda: rank_choices(
+            [con("A", fit_to_constraints=HIGH), con("B")], None, [HARD]
+        ),
         containing="no soft requirement",
     )
     proc = cli(DEMO_PAYLOAD, bare=True)
     assert proc.returncode == 1 and "soft" in proc.stderr
-    # Equal, or null, is fine without one.
+    # An unresolved hard constraint is asked about first, not an error.
     v = rank_choices(
-        [choice("A", fit_to_constraints=None, precedent=HIGH), choice("B")]
+        [con("A", "unknown", fit_to_constraints=HIGH), con("B")], None, [HARD]
     )
+    assert (
+        v.undetermined and v.missing[0] == "unknown hard constraint self-hosted for A"
+    )
+    # Known-versus-null fit is decisive only behind a stated need (PR #29).
+    pair = [choice("A", fit_to_constraints=None, precedent=HIGH), choice("B")]
+    v = rank_choices(pair)
+    assert v.undetermined and v.recommended is None
+    v = rank_choices(pair, None, SOFT)
     assert not v.undetermined and v.recommended is not None
+
+
+def test_a_lean_towards_an_option_cannot_separate_fit() -> None:
+    """Robustness run 2026-11-18: 'I'm leaning towards webpack' written as a
+    soft requirement lifted Undetermined on 13/20 underspecified lean runs."""
+    lean = {
+        "id": "r1",
+        "text": "Prefers webpack",
+        "quote": "I'm leaning towards webpack",
+        "kind": "soft",
+        "source": "user",
+    }
+    raises(
+        lambda: rank_choices(
+            [choice("webpack", fit_to_constraints=HIGH), choice("Vite")], None, [lean]
+        ),
+        containing="names an option",
+    )
+    # A null fit on the other option does not let the lean through (PR #29).
+    v = rank_choices(
+        [
+            choice("webpack", fit_to_constraints=HIGH),
+            choice("Vite", fit_to_constraints=None),
+        ],
+        None,
+        [lean],
+    )
+    assert v.undetermined and v.recommended is None
+    # A short name is a vote only through the choice's explicit aliases.
+    short = {**lean, "text": "Prefers Vite", "quote": "I'm leaning towards Vite"}
+    vite = {**choice("Vite library mode", fit_to_constraints=HIGH), "aliases": ["Vite"]}
+    raises(
+        lambda: rank_choices([vite, choice("tsup")], None, [short]),
+        containing="names an option",
+    )
+    raises(
+        lambda: rank_choices([{**vite, "aliases": "Vite"}, choice("tsup")], None, SOFT),
+        containing="'aliases' must be a list of strings",
+    )
+    # An alias that is an ordinary word is a vote only as a preference's object
+    # (PR #29 review): "We need fast startup" is a need, "leaning towards Fast"
+    # is a vote.
+    fast = {**choice("Fast local build", fit_to_constraints=HIGH), "aliases": ["Fast"]}
+    slow = choice("Slow remote build", fit_to_constraints=LOW)
+    # A lowercase alias carries no capitalisation signal: "fast and reliable
+    # startup" stays a need even when the alias itself is "fast".
+    low = {**fast, "aliases": ["fast"]}
+    req = {**lean, "text": "My preference is fast and reliable startup"}
+    req["quote"] = req["text"]
+    v = rank_choices([low, slow], None, [req])
+    assert not v.undetermined and v.ranked[0].label == "Fast local build"
+    # text and quote are matched separately: an alias ending `text` is not
+    # followed by the first word of `quote`.
+    split = {**lean, "text": "Prefers Fast", "quote": "we need it quick"}
+    raises(
+        lambda: rank_choices([fast, slow], None, [split]), containing="names an option"
+    )
+    for need in (
+        "We need fast startup",
+        "We prefer fast startup",
+        'We prefer "fast" startup',
+        "We prefer startup to be fast",
+        "My preference is fast and reliable startup",
+        "We prefer fast or cheap builds",
+    ):
+        req = {**lean, "text": need, "quote": need}
+        v = rank_choices([fast, slow], None, [req])
+        assert not v.undetermined and v.ranked[0].label == "Fast local build", need
+    for vote in (
+        "I'm leaning towards Fast",
+        "Prefers Fast",
+        "I like Fast over Slow",
+        'I\'m leaning towards "Fast"',
+        "leaning towards \u201cFast\u201d, honestly",
+        "My preference is Fast",
+        "I'm leaning strongly towards Fast",
+        "I prefer to use Fast",
+        "I prefer use Fast",
+        "Leaning towards Fast and we can ship it today",
+        "Leaning towards Fast and they can ship it today",
+        "Leaning towards Fast and ship today",
+    ):
+        req = {**lean, "text": vote, "quote": vote}
+        raises(
+            lambda req=req: rank_choices([fast, slow], None, [req]),
+            containing="names an option",
+        )
+    # A need that names no option still separates.
+    v = rank_choices(
+        [choice("webpack", fit_to_constraints=HIGH), choice("Vite")], None, SOFT
+    )
+    assert v.recommended is not None
 
 
 def test_hard_constraint_fail_excludes_with_the_requirement_text() -> None:

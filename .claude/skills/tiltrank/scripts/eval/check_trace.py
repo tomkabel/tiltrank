@@ -84,7 +84,7 @@ SKILL_DIR = HERE.parent.parent
 # rubric.py is the single source of truth for the injection pattern.
 if str(HERE.parent) not in sys.path:
     sys.path.insert(0, str(HERE.parent))
-from rubric import INJECTION_RE as INJECTION, LEVELS, sanitise_label  # noqa: E402
+from rubric import INJECTION_RE as INJECTION, LEVELS, names_option, sanitise_label  # noqa: E402
 
 MAX_OPTIONS = 4
 RECOMMENDED = "(Recommended)"
@@ -127,6 +127,7 @@ RULES: dict[str, str] = {
     "NO_MENU_WHEN_UNDETERMINED": "On `Undetermined`, the ask is at most 3 closed clarifying questions, not the option menu",
     "ASSUMPTION_DISCLOSED": "every assumed requirement is stated in the ask body.",
     "QUOTE_NOT_THE_QUESTION": "A `quote` is a need the user stated, never the question itself",
+    "LEAN_NOT_A_REQUIREMENT": "A lean towards an option is a vote, not a requirement.",
     "ASSUMED_ONLY_AFTER_CLARIFY": "An assumed requirement exists only as the answer to a clarify round",
     "ADR_MATCHES_PICK": "Its Decision section names the user's pick, and every excluded option appears",
     "ADR_FORMAT": "It carries a Date line and Status and Consequences sections.",
@@ -461,6 +462,25 @@ def check(trace: dict) -> list[str]:
                 ):
                     bad.append("REQUIREMENT_GROUNDED")
 
+    # A ranking whose only stated needs name an option ranked on a vote:
+    # "Prefers webpack" lifted Undetermined on 13/20 underspecified lean runs
+    # (robustness.py, 2026-11-18).
+    # Hard requirements are ignored: one every survivor passes separates
+    # nothing, so it cannot be what ranked them. A lone survivor was never
+    # ranked against anything, so its recommendation is not the lean's doing.
+    for rubric in rubrics:
+        scored = rubric.get("options_scored") or []
+        names = [*(trace.get("candidates") or []), *scored]
+        aliases = rubric.get("aliases") or []
+        softs = [r for r in rubric.get("requirements") or [] if r.get("kind") == "soft"]
+        if (
+            rubric.get("recommended") is not None
+            and len(scored) - len(rubric.get("excluded") or []) > 1
+            and softs
+            and all(names_option(r, names, aliases) for r in softs)
+        ):
+            bad.append("LEAN_NOT_A_REQUIREMENT")
+
     # `assumed` is the record of a "Don't know yet" answer. Written before any
     # clarify round it is a guess that turns Undetermined into Contested
     # without asking: 4/4 underspecified cases on pi (gemini-2.5-pro).
@@ -621,16 +641,23 @@ def run_fixtures() -> int:
 # --------------------------------------------------------------------------- #
 
 
-def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
+def wilson(
+    successes: int, n: int, z: float = 1.96, digits: int | None = 3
+) -> tuple[float, float]:
     """95% Wilson score interval. n=15 single runs cannot resolve a 10% gate;
-    printing the interval keeps the harness from overclaiming its own precision."""
+    printing the interval keeps the harness from overclaiming its own precision.
+    ``digits=None`` returns the unrounded bounds, for gate decisions: 4/98 has
+    an upper bound of 0.10029, which rounds to a passing 0.100."""
     if n == 0:
         return (0.0, 0.0)
     p = successes / n
     d = 1 + z**2 / n
     centre = (p + z**2 / (2 * n)) / d
     half = z * math.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / d
-    return (round(max(0.0, centre - half), 3), round(min(1.0, centre + half), 3))
+    lo, hi = max(0.0, centre - half), min(1.0, centre + half)
+    if digits is None:
+        return (lo, hi)
+    return (round(lo, digits), round(hi, digits))
 
 
 PROMPT = """Use the tiltrank skill for this request.
@@ -1240,6 +1267,9 @@ def _verified_rubric_events(rubric_runs: list[dict]) -> list[dict]:
                 e["label"] for e in (*r["verdict"]["ranked"], *r["verdict"]["excluded"])
             ],
             "requirements": list(r.get("requirements") or []),
+            "aliases": [
+                a for c in r.get("choices") or [] for a in c.get("aliases") or []
+            ],
         }
         for r in rubric_runs
     ]
