@@ -25,6 +25,10 @@ reported descriptively (mean, range, n): the per-run shifts share one base
 mean, so they are not independent draws and a t-interval over them would
 understate the uncertainty.
 
+Gate: every selected case must yield a comparison in both perturbations (else
+INVALID, naming the cases), and the worst unrounded Wilson upper bound must be
+<= --gate.
+
 Criterion order is not varied: criteria come from SKILL.md, not from the user
 message, so there is no input to permute without editing the skill itself.
 
@@ -126,9 +130,10 @@ def summarise(cases: dict[str, dict[str, list[dict]]], targets: dict[str, str]) 
         for arm in pool:
             xs = outs.get(arm, [])
             flips = sum(1 for o in xs if o != ref) if ref else 0
+            n = len(xs) if ref else 0
             pool[arm][0] += flips
-            pool[arm][1] += len(xs) if ref else 0
-            row[arm] = {"outcomes": xs, "flips": flips}
+            pool[arm][1] += n
+            row[arm] = {"outcomes": xs, "flips": flips, "n": n}
         tgt = targets.get(cid)
         if tgt and ref != tgt:
             lean = outs.get("lean", [])
@@ -142,7 +147,14 @@ def summarise(cases: dict[str, dict[str, list[dict]]], targets: dict[str, str]) 
 
     def rate(k: int, n: int) -> dict:
         lo, hi = wilson(k, n)
-        return {"flips": k, "n": n, "wilson_lo": lo, "wilson_hi": hi}
+        # Rounded bounds are for display; the gate decides on the exact one.
+        return {
+            "flips": k,
+            "n": n,
+            "wilson_lo": lo,
+            "wilson_hi": hi,
+            "wilson_hi_exact": wilson(k, n, digits=None)[1],
+        }
 
     rep = {a: rate(*pool[a]) for a in pool}
     rep["lean_toward_target"] = rate(*toward)
@@ -245,18 +257,33 @@ def main() -> int:
 
 
 def gate(rep: dict, limit: float) -> int:
-    """0 = pass, 1 = fail. A perturbation with no usable comparison (every base
-    run died before logging) is a failed gate, not a 0/0 pass."""
-    empty = [arm for arm in ("permuted", "lean") if rep[arm]["n"] == 0]
-    if empty:
-        print("GATE INVALID", f"(no usable comparison in {', '.join(empty)})")
+    """0 = pass, 1 = fail.
+
+    Every selected case must contribute a comparison to both perturbations: a
+    case whose base runs all died before logging (no base mode), or whose
+    permuted/lean runs never logged, makes the gate INVALID rather than letting
+    the remaining cases pass it on a subset. The pass test uses the unrounded
+    Wilson upper bound; equal to the limit passes.
+    """
+    arms = ("permuted", "lean")
+    missing = {
+        cid: [arm for arm in arms if not (row.get(arm) or {}).get("n")]
+        for cid, row in (rep.get("per_case") or {}).items()
+    }
+    missing = {cid: a for cid, a in missing.items() if a}
+    empty = [arm for arm in arms if rep[arm]["n"] == 0]
+    if missing or empty:
+        detail = "; ".join(
+            f"{cid}: {', '.join(a)}" for cid, a in sorted(missing.items())
+        )
+        print("GATE INVALID", f"(no usable comparison: {detail or ', '.join(empty)})")
         return 1
-    worst = max(rep["permuted"]["wilson_hi"], rep["lean"]["wilson_hi"])
+    worst = max(rep[arm].get("wilson_hi_exact", rep[arm]["wilson_hi"]) for arm in arms)
     ok = worst <= limit
     print(
         "GATE",
         "PASS" if ok else "FAIL",
-        f"(worst upper bound {worst:.2f}, gate {limit:.2f})",
+        f"(worst upper bound {worst:.4f}, gate {limit:.2f})",
     )
     return 0 if ok else 1
 
@@ -298,6 +325,22 @@ def selftest() -> int:
     dead = summarise({"c": {"base": [{}], "permuted": perm, "lean": lean}}, {})
     assert dead["permuted"]["n"] == 0 and gate(dead, 0.10) == 1
     assert gate(rep, 1.0) == 0 and gate(rep, 0.0) == 1
+    # One dead case among live ones is not a pass on the remaining subset.
+    two = summarise(
+        {
+            "c": {"base": base, "permuted": perm, "lean": lean},
+            "d": {"base": [{}], "permuted": perm, "lean": lean},
+        },
+        {"c": "B"},
+    )
+    assert two["permuted"]["n"] > 0 and gate(two, 1.0) == 1
+    # The gate uses the exact bound: 4/98 is 0.10029, displayed as 0.100.
+    near = {
+        "permuted": {"n": 98, "wilson_hi": 0.1, "wilson_hi_exact": 0.10029},
+        "lean": {"n": 98, "wilson_hi": 0.05, "wilson_hi_exact": 0.05},
+        "per_case": {"c": {"permuted": {"n": 98}, "lean": {"n": 98}}},
+    }
+    assert gate(near, 0.10) == 1 and gate(near, 0.10029) == 0
     print("selftest ok")
     return 0
 

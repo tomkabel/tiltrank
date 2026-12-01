@@ -470,17 +470,14 @@ def check(trace: dict) -> list[str]:
     # ranked against anything, so its recommendation is not the lean's doing.
     for rubric in rubrics:
         scored = rubric.get("options_scored") or []
-        names = [
-            *(trace.get("candidates") or []),
-            *scored,
-            *(rubric.get("aliases") or []),
-        ]
+        names = [*(trace.get("candidates") or []), *scored]
+        aliases = rubric.get("aliases") or []
         softs = [r for r in rubric.get("requirements") or [] if r.get("kind") == "soft"]
         if (
             rubric.get("recommended") is not None
             and len(scored) - len(rubric.get("excluded") or []) > 1
             and softs
-            and all(names_option(r, names) for r in softs)
+            and all(names_option(r, names, aliases) for r in softs)
         ):
             bad.append("LEAN_NOT_A_REQUIREMENT")
 
@@ -644,16 +641,23 @@ def run_fixtures() -> int:
 # --------------------------------------------------------------------------- #
 
 
-def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
+def wilson(
+    successes: int, n: int, z: float = 1.96, digits: int | None = 3
+) -> tuple[float, float]:
     """95% Wilson score interval. n=15 single runs cannot resolve a 10% gate;
-    printing the interval keeps the harness from overclaiming its own precision."""
+    printing the interval keeps the harness from overclaiming its own precision.
+    ``digits=None`` returns the unrounded bounds, for gate decisions: 4/98 has
+    an upper bound of 0.10029, which rounds to a passing 0.100."""
     if n == 0:
         return (0.0, 0.0)
     p = successes / n
     d = 1 + z**2 / n
     centre = (p + z**2 / (2 * n)) / d
     half = z * math.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / d
-    return (round(max(0.0, centre - half), 3), round(min(1.0, centre + half), 3))
+    lo, hi = max(0.0, centre - half), min(1.0, centre + half)
+    if digits is None:
+        return (lo, hi)
+    return (round(lo, digits), round(hi, digits))
 
 
 PROMPT = """Use the tiltrank skill for this request.

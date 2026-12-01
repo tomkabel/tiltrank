@@ -492,7 +492,24 @@ def _validate_requirements(raw: object) -> list[dict]:
     return out
 
 
-def names_option(req: Mapping, labels: Iterable[str]) -> bool:
+# A short alias ("Fast" for "Fast local build") is often an ordinary word, so
+# it is a vote only when it is the object of a preference ("leaning towards
+# Fast", "Prefers Vite") and not a modifier of what follows ("prefer fast
+# startup" is a need). Full labels are specific enough to match anywhere.
+_PREFERENCE_CUE = (
+    r"lean|leans|leaning|prefer|prefers|preferring|preferred|favou?r|favou?rs|"
+    r"favou?ring|like|likes|go with|going with|rooting for|inclined|partial to|"
+    r"pick|picks|choose|chooses"
+)
+_ALIAS_END = (
+    r"(?=\s*(?:$|[.,;:!?)\]])|\s+(?:over|because|since|as|for|instead|rather|and|or|"
+    r"but|is|seems|looks|feels)(?!\w))"
+)
+
+
+def names_option(
+    req: Mapping, labels: Iterable[str], aliases: Iterable[str] = ()
+) -> bool:
     """True when a requirement's text or quote names one of the options.
 
     The 2026-11-18 robustness run: "I'm leaning towards webpack" became a soft
@@ -502,13 +519,21 @@ def names_option(req: Mapping, labels: Iterable[str]) -> bool:
     """
     # ponytail: whole-label word match, so "keep our webpack plugins" with a
     # `webpack` option is also a vote; split vote/need by verb if that bites.
-    # Short names ("Vite" for "Vite library mode") match only via a choice's
-    # explicit `aliases`: a bare-word match would turn real needs into votes.
     hay = f"{req.get('text', '')} {req.get('quote', '')}".casefold()
-    return any(
+    if any(
         re.search(rf"(?<!\w){re.escape(lab.casefold())}(?!\w)", hay)
         for lab in labels
         if lab.strip()
+    ):
+        return True
+    return any(
+        re.search(
+            rf"(?<!\w)(?:{_PREFERENCE_CUE})(?!\w)(?:\W+\w+){{0,3}}?\W+"
+            rf"{re.escape(alias.casefold())}{_ALIAS_END}",
+            hay,
+        )
+        for alias in aliases
+        if alias.strip()
     )
 
 
@@ -620,7 +645,8 @@ def rank_choices(
     excluded: list[Ranked] = []
     cleaned: list[tuple[str, dict[str, float | None]]] = []
     unknown_hard: dict[str, list[str]] = {}
-    names: list[str] = []  # every label and alias, for names_option
+    names: list[str] = []  # every label, for names_option
+    short_names: list[str] = []  # every alias, matched only as a vote object
     seen: set[str] = set()
 
     for raw in choices:
@@ -643,7 +669,8 @@ def rank_choices(
             isinstance(a, str) for a in aliases
         ):
             raise ValueError(f"{label!r}: 'aliases' must be a list of strings")
-        names += [label, *(sanitise_label(a) for a in aliases)]
+        names.append(label)
+        short_names += [sanitise_label(a) for a in aliases]
 
         if not isinstance(raw.get("note", ""), (str, type(None))):
             raise ValueError(f"{label!r}: 'note' must be a string, got {raw['note']!r}")
@@ -719,7 +746,9 @@ def rank_choices(
     # spread on fit has nothing stated behind it.
     fits = {c["fit_to_constraints"] for _, c in cleaned if "fit_to_constraints" in c}
     names += [e.label for e in excluded]
-    needed = any(r["kind"] == "soft" and not names_option(r, names) for r in reqs)
+    needed = any(
+        r["kind"] == "soft" and not names_option(r, names, short_names) for r in reqs
+    )
     if not verdict.missing and len(fits - {None}) > 1 and not needed:
         raise ValueError(
             "fit_to_constraints differs across survivors but no soft requirement "
