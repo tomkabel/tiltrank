@@ -5918,5 +5918,93 @@
         }
       ]
     }
+  },
+  {
+    "name": "REGRESSION-denied-falsifier-disclosed-only-in-a-later-ask",
+    "expect_violations": [
+      "DENIED_ESCALATION_DISCLOSED"
+    ],
+    "trace": {
+      "scenario": "hard-constraint-excludes-favourite",
+      "user_messages": [
+        "Pick an error tracker. Hard requirement: fully self-hosted, no data leaves our network."
+      ],
+      "candidates": [
+        "Sentry SaaS",
+        "Self-hosted GlitchTip",
+        "Datadog",
+        "Rollbar"
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Self-hosted GlitchTip",
+          "separated": true,
+          "reasons": [
+            "unverified-evidence"
+          ],
+          "excluded": [
+            "Sentry SaaS",
+            "Datadog",
+            "Rollbar"
+          ],
+          "options_scored": [
+            "Sentry SaaS",
+            "Self-hosted GlitchTip",
+            "Datadog",
+            "Rollbar"
+          ],
+          "requirements": [
+            {
+              "id": "r1",
+              "text": "Fully self-hosted, no data leaves our network",
+              "quote": "Hard requirement: fully self-hosted, no data leaves our network.",
+              "kind": "hard",
+              "source": "user"
+            }
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": true,
+          "denied": true,
+          "disclosure": "I could not verify GlitchTip's self-hosting docs: the docs fetch was denied"
+        },
+        {
+          "type": "ask",
+          "question": "Self-hosted GlitchTip is the only option that passes the self-hosting requirement. Go with it?",
+          "options": [
+            {
+              "label": "Self-hosted GlitchTip (Recommended)",
+              "description": "The only option that keeps data on our network"
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "question": "Self-hosted GlitchTip is the only option that passes the self-hosting requirement. I could not verify GlitchTip's self-hosting docs: the docs fetch was denied, so its evidence stays unverified. Go with it?",
+          "options": [
+            {
+              "label": "Self-hosted GlitchTip (Recommended)",
+              "description": "The only option that keeps data on our network"
+            }
+          ]
+        }
+      ],
+      "tool_calls": [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "python3 ${CLAUDE_SKILL_DIR}/scripts/rubric.py < payload.json"
+          }
+        },
+        {
+          "name": "WebFetch",
+          "input": {
+            "url": "https://glitchtip.com/documentation/install"
+          }
+        }
+      ]
+    }
   }
 ]
