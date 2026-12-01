@@ -250,12 +250,12 @@ for the `council` skill gives you four personas from one model — same weights,
 same context, same blind spots. Correlated errors don't cancel. So, in
 preference order:
 
-1. **Falsify with a tool.** The strongest move is a call that could prove the
-   top pick wrong: grep the repo for a conflicting usage, read the
-   version-matched doc, run the test. This is real information the ranking
-   didn't have. For `unverified-evidence` this is the *only* correct response —
-   the reason you were given is "you never looked", and a second opinion from
-   the same unlooked-at position is worth nothing.
+1. **Falsify with a tool.** A call that could prove the top pick wrong: grep the
+   repo for a conflicting usage, read the version-matched doc, run the test; for
+   `unverified-evidence` the *only* correct response. A falsifying call that was
+   denied or unavailable still counts as the escalation only when the ask body says
+   what you could not verify ("could not verify X: docs fetch denied"). Record `denied:
+   true`, and as `disclosure` that sentence exactly as the ask shows it; leave `evidence` unchanged.
 2. **Adversarial self-review**, where each voice must produce an *artifact*, not
    an adjective: name two concrete failure modes with file references; estimate
    the implementation effort; argue the case *for* the lowest-ranked option.
