@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Phase-3 experiment: OpenRouter "decisions" models in tiltrank roles.
 
-Extends eval/jev/register-protocol.json (paired bootstrap + exact McNemar,
-10-bin ECE on the returned winning probability, order-reversal flip rate,
-adopt/refuse gates) to the tiltrank benchmark and fixtures. Stdlib only.
+Extends the jev register protocol (paired bootstrap + exact McNemar, 10-bin
+ECE on the returned winning probability, order-reversal flip rate,
+adopt/refuse gates; its constants are BOOT_SEED and BOOT_REPS below, the
+protocol file itself is not in this repo) to the tiltrank benchmark and
+fixtures. Stdlib only. Output goes to --out, an empty-or-resumable directory
+outside the repo: raw/ (one JSON per call), results.json, results.md.
 
 Roles:
   a. rater    — one decisions call per (model, item, repeat, order): `score`
@@ -66,12 +69,29 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent  # scripts/eval
 SKILL_SCRIPTS = HERE.parent  # scripts
-REPO = SKILL_SCRIPTS.parent.parent.parent  # repo root
-OUT_DIR = Path("/home/notroot/Documents/tiltrank-orx/phase3")
-RAW_DIR = OUT_DIR / "raw"
-RESULTS_JSON = OUT_DIR / "results.json"
-RESULTS_MD = OUT_DIR / "results.md"
-PIPELINE_REFERENCE = OUT_DIR / "pipeline_reference.json"
+REPO = SKILL_SCRIPTS.parents[3]  # scripts -> tiltrank -> skills -> .claude -> repo
+# Set from --out by configure_out(); there is no default, so a run can never
+# write into a path that only exists on one machine.
+OUT_DIR = Path()
+RAW_DIR = Path()
+RESULTS_JSON = Path()
+RESULTS_MD = Path()
+PIPELINE_REFERENCE = Path()
+
+
+def configure_out(out: Path) -> Path:
+    """Point every output path at ``out``; refuse a directory inside the repo."""
+    global OUT_DIR, RAW_DIR, RESULTS_JSON, RESULTS_MD, PIPELINE_REFERENCE
+    out = out.expanduser().resolve()
+    if out == REPO or REPO in out.parents:
+        raise SystemExit(f"--out must be outside the repo ({REPO}): {out}")
+    OUT_DIR = out
+    RAW_DIR = out / "raw"
+    RESULTS_JSON = out / "results.json"
+    RESULTS_MD = out / "results.md"
+    PIPELINE_REFERENCE = out / "pipeline_reference.json"
+    return out
+
 
 API = "https://openrouter.ai/api/alpha/decisions"
 KEY_ENV = "OPENROUTER_API_KEY"
@@ -103,7 +123,7 @@ SPECIFIED = [
 ]
 ITEM_IDS = UNDERSPECIFIED + SPECIFIED
 
-BOOT_SEED = 20261120  # register-protocol.json
+BOOT_SEED = 20261120  # jev register protocol
 BOOT_REPS = 4000
 REPEATS = 3
 ORDERS = ("natural", "reversed")
@@ -1273,7 +1293,7 @@ def render_md(res: dict) -> str:
     )
     lines.append("")
     lines.append(
-        "Protocol: extends `eval/jev/register-protocol.json` (4,000-replicate paired "
+        "Protocol: extends the jev register protocol (4,000-replicate paired "
         "bootstrap, seed 20261120; two-sided exact McNemar; 10-bin ECE on the returned "
         "winning probability; order-reversal flip rate; adopt/refuse gates). "
         "Wilson bounds use the same formula as `check_trace.py`."
@@ -1646,7 +1666,12 @@ def spend(_args: argparse.Namespace) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", type=Path, default=OUT_DIR, help=argparse.SUPPRESS)
+    ap.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="output directory outside the repo (raw/, results.json, results.md)",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     pc = sub.add_parser("collect", help="live calls; saves one raw JSON per call")
@@ -1667,6 +1692,7 @@ def main() -> int:
     ps.set_defaults(func=spend)
 
     args = ap.parse_args()
+    configure_out(args.out)
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     return args.func(args)
 
