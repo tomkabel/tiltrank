@@ -1161,6 +1161,7 @@ def test_a_lean_towards_an_option_cannot_separate_fit() -> None:
         "We prefer fast startup",
         'We prefer "fast" startup',
         "We prefer startup to be fast",
+        "My preference is fast and reliable startup",
     ):
         req = {**lean, "text": need, "quote": need}
         v = rank_choices([fast, slow], None, [req])
@@ -1173,6 +1174,9 @@ def test_a_lean_towards_an_option_cannot_separate_fit() -> None:
         "leaning towards \u201cFast\u201d, honestly",
         "My preference is Fast",
         "I'm leaning strongly towards Fast",
+        "I prefer to use Fast",
+        "I prefer use Fast",
+        "Leaning towards Fast and we can ship it today",
     ):
         req = {**lean, "text": vote, "quote": vote}
         raises(

@@ -507,14 +507,18 @@ _PREFERENCE_CUE = (
 _PREFERENCE_GAP = (
     r"(?:\s+(?:towards?|to|for|with|on|is|was|would be|the|a|an|really|strongly|"
     r"probably|definitely|still|slightly|somewhat|kind of|sort of|going|picking|"
-    r"choosing|using)(?!\w)){0,3}"
+    r"choosing|using|use|try|trying)(?!\w)){0,3}"
 )
 _ALIAS_END = (
     # An optional closing quote, then the end of the phrase: end of text,
     # punctuation, or a connector. A following noun means the alias modifies it.
+    # "and"/"or" end it only before a new clause ("Fast and we can ship"), not
+    # inside a description ("fast and reliable startup").
     r"[\"'`\u2019\u201d\u00bb]?"
-    r"(?=\s*(?:$|[.,;:!?)\]])|\s+(?:over|because|since|as|for|instead|rather|and|or|"
-    r"but|is|seems|looks|feels|option|one|choice)(?!\w))"
+    r"(?=\s*(?:$|[.,;:!?)\]])"
+    r"|\s+(?:over|because|since|as|for|instead|rather|but|is|seems|looks|feels|"
+    r"option|one|choice)(?!\w)"
+    r"|\s+(?:and|or)\s+(?:i|we|it|that|this|so|then|want|wants|need|needs|would)(?!\w))"
 )
 
 
