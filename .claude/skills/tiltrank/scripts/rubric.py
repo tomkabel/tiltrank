@@ -512,14 +512,16 @@ _PREFERENCE_GAP = (
 _ALIAS_END = (
     # An optional closing quote, then the end of the phrase: end of text,
     # punctuation, or a connector. A following noun means the alias modifies it.
-    # "and"/"or" end it only before a new clause ("Fast and we can ship"), not
-    # inside a description ("fast and reliable startup").
     r"[\"'`\u2019\u201d\u00bb]?"
     r"(?=\s*(?:$|[.,;:!?)\]])"
     r"|\s+(?:over|because|since|as|for|instead|rather|but|is|seems|looks|feels|"
-    r"option|one|choice)(?!\w)"
-    r"|\s+(?:and|or)\s+(?:i|we|it|that|this|so|then|want|wants|need|needs|would)(?!\w))"
+    r"option|one|choice)(?!\w))"
 )
+# "and"/"or" after the alias is ambiguous: "Fast and they can ship it" names the
+# option, "fast and reliable startup" describes a need. No word list separates
+# them, so the user's own capitalisation does: the alias written as given
+# (case-sensitive) is a name; any other casing is an ordinary word.
+_ALIAS_COORD = r"[\"'`\u2019\u201d\u00bb]?\s+(?:and|or)\s+\w"
 
 
 def names_option(
@@ -536,25 +538,22 @@ def names_option(
     # `webpack` option is also a vote; split vote/need by verb if that bites.
     # Each field on its own: joined, the end of `text` ran into the first word
     # of `quote`, so "Prefers Fast" + "we need ..." no longer ended the alias.
-    fields = [str(req.get(k) or "").casefold() for k in ("text", "quote")]
+    fields = [str(req.get(k) or "") for k in ("text", "quote")]
     labels, aliases = list(labels), list(aliases)
+    lead = rf"(?<!\w)(?:{_PREFERENCE_CUE})(?!\w){_PREFERENCE_GAP}\s+[\"'`\u2018\u201c\u00ab]?"
     for hay in fields:
         if any(
-            re.search(rf"(?<!\w){re.escape(lab.casefold())}(?!\w)", hay)
+            re.search(rf"(?<!\w){re.escape(lab)}(?!\w)", hay, re.I)
             for lab in labels
             if lab.strip()
         ):
             return True
-        if any(
-            re.search(
-                rf"(?<!\w)(?:{_PREFERENCE_CUE})(?!\w){_PREFERENCE_GAP}"
-                rf"\s+[\"'`\u2018\u201c\u00ab]?{re.escape(alias.casefold())}{_ALIAS_END}",
-                hay,
-            )
-            for alias in aliases
-            if alias.strip()
-        ):
-            return True
+        for alias in (a for a in aliases if a.strip()):
+            esc = re.escape(alias)
+            if re.search(rf"{lead}{esc}{_ALIAS_END}", hay, re.I) or re.search(
+                rf"{lead}(?-i:{esc}){_ALIAS_COORD}", hay, re.I
+            ):
+                return True
     return False
 
 
