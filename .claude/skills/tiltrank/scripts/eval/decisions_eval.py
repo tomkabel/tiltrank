@@ -1085,12 +1085,14 @@ def analyze_role_b(records: list[dict], bench: dict, pipeline: dict) -> dict:
             answers = (rec.get("response") or {}).get("answers") or {}
             ans = choice_answer(answers.get("pick"))
             if rec["order"] == "natural":
-                if ans is None:
-                    ungraded += 1
-                elif ans["refused"]:
+                if ans is not None and ans["refused"]:
                     refused += 1
                 hit, p = chooser_hit(case, ans)
-                if hit is not None:
+                if hit is None:
+                    # Missing/malformed, or a pick with no probability on an
+                    # underspecified item: excluded, and counted as such.
+                    ungraded += 1
+                else:
                     nat_hits[kind].append(hit)
                     if kind == "underspecified" and p is not None:
                         underspec_p.append(p)
