@@ -580,13 +580,15 @@ def _ask_text(asks: list[dict]) -> str:
 def _falsifying_attempt(call: dict) -> bool:
     """A tool call that could have checked something: anything but loading the
     skill or running rubric.py."""
-    name = call.get("name", "")
-    if name == "Skill":
+    # Names vary by driver (Claude "Bash"/"Skill", Hermes/pi "bash"/"terminal"),
+    # so compare case-insensitively against the same shell set as other checks.
+    name = str(call.get("name") or "").lower()
+    if name in ("skill", "skill_view", "skills_list"):
         return False
     raw = call.get("input")
     # Some drivers may pass the input as a string; treat it as the command.
     cmd = str(raw.get("command", "")) if isinstance(raw, dict) else str(raw or "")
-    return not (name == "Bash" and "rubric.py" in cmd)
+    return not (name in _SHELL_TOOLS and "rubric.py" in cmd)
 
 
 def _adr_written(tool_calls: list[dict]) -> dict | None:
