@@ -502,6 +502,9 @@ _PREFERENCE_CUE = (
     r"pick|picks|choose|chooses"
 )
 _ALIAS_END = (
+    # An optional closing quote, then the end of the phrase: end of text,
+    # punctuation, or a connector. A following noun means the alias modifies it.
+    r"[\"'`\u2019\u201d\u00bb]?"
     r"(?=\s*(?:$|[.,;:!?)\]])|\s+(?:over|because|since|as|for|instead|rather|and|or|"
     r"but|is|seems|looks|feels)(?!\w))"
 )

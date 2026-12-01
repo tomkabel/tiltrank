@@ -1150,11 +1150,21 @@ def test_a_lean_towards_an_option_cannot_separate_fit() -> None:
     # is a vote.
     fast = {**choice("Fast local build", fit_to_constraints=HIGH), "aliases": ["Fast"]}
     slow = choice("Slow remote build", fit_to_constraints=LOW)
-    for need in ("We need fast startup", "We prefer fast startup"):
+    for need in (
+        "We need fast startup",
+        "We prefer fast startup",
+        'We prefer "fast" startup',
+    ):
         req = {**lean, "text": need, "quote": need}
         v = rank_choices([fast, slow], None, [req])
         assert not v.undetermined and v.ranked[0].label == "Fast local build", need
-    for vote in ("I'm leaning towards Fast", "Prefers Fast", "I like Fast over Slow"):
+    for vote in (
+        "I'm leaning towards Fast",
+        "Prefers Fast",
+        "I like Fast over Slow",
+        'I\'m leaning towards "Fast"',
+        "leaning towards \u201cFast\u201d, honestly",
+    ):
         req = {**lean, "text": vote, "quote": vote}
         raises(
             lambda req=req: rank_choices([fast, slow], None, [req]),
