@@ -497,16 +497,24 @@ def _validate_requirements(raw: object) -> list[dict]:
 # Fast", "Prefers Vite") and not a modifier of what follows ("prefer fast
 # startup" is a need). Full labels are specific enough to match anywhere.
 _PREFERENCE_CUE = (
-    r"lean|leans|leaning|prefer|prefers|preferring|preferred|favou?r|favou?rs|"
-    r"favou?ring|like|likes|go with|going with|rooting for|inclined|partial to|"
-    r"pick|picks|choose|chooses"
+    r"lean|leans|leaning|prefer|prefers|preferring|preferred|preference|preferences|"
+    r"favou?r|favou?rs|favou?ring|favou?rite|like|likes|go with|going with|"
+    r"rooting for|inclined|partial to|pick|picks|choose|chooses|vote|votes|voting"
+)
+# Between the cue and the alias only function words may stand ("leaning strongly
+# towards Fast", "my preference is Vite"). A content word breaks the link: in
+# "we prefer startup to be fast", "fast" describes startup, it names no option.
+_PREFERENCE_GAP = (
+    r"(?:\s+(?:towards?|to|for|with|on|is|was|would be|the|a|an|really|strongly|"
+    r"probably|definitely|still|slightly|somewhat|kind of|sort of|going|picking|"
+    r"choosing|using)(?!\w)){0,3}"
 )
 _ALIAS_END = (
     # An optional closing quote, then the end of the phrase: end of text,
     # punctuation, or a connector. A following noun means the alias modifies it.
     r"[\"'`\u2019\u201d\u00bb]?"
     r"(?=\s*(?:$|[.,;:!?)\]])|\s+(?:over|because|since|as|for|instead|rather|and|or|"
-    r"but|is|seems|looks|feels)(?!\w))"
+    r"but|is|seems|looks|feels|option|one|choice)(?!\w))"
 )
 
 
@@ -535,8 +543,8 @@ def names_option(
             return True
         if any(
             re.search(
-                rf"(?<!\w)(?:{_PREFERENCE_CUE})(?!\w)(?:\W+\w+){{0,3}}?\W+"
-                rf"{re.escape(alias.casefold())}{_ALIAS_END}",
+                rf"(?<!\w)(?:{_PREFERENCE_CUE})(?!\w){_PREFERENCE_GAP}"
+                rf"\s+[\"'`\u2018\u201c\u00ab]?{re.escape(alias.casefold())}{_ALIAS_END}",
                 hay,
             )
             for alias in aliases

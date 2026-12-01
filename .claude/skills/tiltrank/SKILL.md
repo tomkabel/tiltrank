@@ -62,7 +62,7 @@ Cheap and it dominates everything downstream. Before ranking anything:
   an option that fails one is excluded, not penalised.
 - **The script decides whether a ranking exists.** `fit_to_constraints` may differ across
   survivors only if a `soft` requirement is stated: a hard requirement every survivor
-  passes cannot separate them on fit, and neither can a known fit against a `null` one.
+  passes cannot separate them on fit, nor, without a soft need, can known fit vs `null`.
   When fit is tied, or a survivor's hard constraint is `unknown`, the band is
   `Undetermined` (`ESCALATE missing-context`), there is no order and no recommendation,
   and the output says what is missing. **On `Undetermined`, the ask is at most 3 closed

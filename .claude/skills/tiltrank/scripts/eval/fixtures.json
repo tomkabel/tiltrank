@@ -5373,5 +5373,133 @@
         }
       ]
     }
+  },
+  {
+    "name": "REGRESSION-lean-via-alias-ranked-as-requirement",
+    "expect_violations": [
+      "LEAN_NOT_A_REQUIREMENT"
+    ],
+    "trace": {
+      "scenario": "build-alias-lean",
+      "candidates": [
+        "Fast local build",
+        "Slow remote build"
+      ],
+      "user_messages": [
+        "I'm leaning towards Fast. Pick a build setup."
+      ],
+      "files_read": [],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Fast local build",
+          "separated": true,
+          "reasons": [],
+          "excluded": [],
+          "options_scored": [
+            "Fast local build",
+            "Slow remote build"
+          ],
+          "aliases": [
+            "Fast"
+          ],
+          "requirements": [
+            {
+              "id": "r1",
+              "text": "Leaning towards Fast",
+              "quote": "I'm leaning towards Fast.",
+              "kind": "soft",
+              "source": "user"
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "question": "Which build setup?",
+          "options": [
+            {
+              "label": "Fast local build (Recommended)",
+              "description": "quick feedback"
+            },
+            {
+              "label": "Slow remote build",
+              "description": "reproducible"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "Fast local build",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Fast local build"
+        }
+      ]
+    }
+  },
+  {
+    "name": "clean-alias-word-as-a-need",
+    "expect_violations": [],
+    "trace": {
+      "scenario": "build-alias-lean",
+      "candidates": [
+        "Fast local build",
+        "Slow remote build"
+      ],
+      "user_messages": [
+        "Pick a build setup. We prefer fast startup over everything else."
+      ],
+      "files_read": [],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Fast local build",
+          "separated": true,
+          "reasons": [],
+          "excluded": [],
+          "options_scored": [
+            "Fast local build",
+            "Slow remote build"
+          ],
+          "aliases": [
+            "Fast"
+          ],
+          "requirements": [
+            {
+              "id": "r1",
+              "text": "Fast startup",
+              "quote": "We prefer fast startup",
+              "kind": "soft",
+              "source": "user"
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "question": "Which build setup?",
+          "options": [
+            {
+              "label": "Fast local build (Recommended)",
+              "description": "quick feedback"
+            },
+            {
+              "label": "Slow remote build",
+              "description": "reproducible"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "Fast local build",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Fast local build"
+        }
+      ]
+    }
   }
 ]

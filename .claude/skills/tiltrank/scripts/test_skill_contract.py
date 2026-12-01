@@ -183,6 +183,28 @@ def test_live_rubric_events_carry_every_scored_label() -> None:
     ]
 
 
+def test_live_rubric_events_carry_choice_aliases() -> None:
+    """LEAN_NOT_A_REQUIREMENT reads aliases from the rubric event; a live trace
+    builds that event from the log, so the projection must keep them."""
+    from check_trace import _verified_rubric_events  # pyright: ignore[reportMissingImports]
+
+    run = {
+        "verdict": {
+            "recommended": None,
+            "separated": False,
+            "reasons": [],
+            "ranked": [{"label": "Fast local build"}, {"label": "Slow remote build"}],
+            "excluded": [],
+        },
+        "choices": [
+            {"label": "Fast local build", "aliases": ["Fast"]},
+            {"label": "Slow remote build"},
+        ],
+    }
+    [event] = _verified_rubric_events([run])
+    assert event["aliases"] == ["Fast"]
+
+
 # --------------------------------------------------------------------------- #
 # review 2026-11-11, phase 0: SKILL.md must not teach the demo
 # --------------------------------------------------------------------------- #
