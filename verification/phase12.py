@@ -1649,7 +1649,8 @@ def t_12b_chain_checked_on_append_and_close() -> None:
             host_broker.os.open, host_broker.os.fsync = real_open, real_fsync
         assert (Path(td) / "a" / "b").is_dir()
         if _os.name != "nt":
-            assert synced == [str(Path(td) / "a"), str(Path(td))], synced
+            real_td = _os.path.realpath(td)  # the form AuthorityStore syncs under
+            assert synced == [str(Path(real_td) / "a"), real_td], synced
         # An existing directory is already durable: nothing to sync.
         synced.clear()
         host_broker.os.open, host_broker.os.fsync = open_, fsync
@@ -1862,7 +1863,8 @@ def t_12b_sync_failures_are_process_wide() -> None:
             host_broker.os.open, host_broker.os.fsync = open_, tracing_fsync
             try:
                 AuthorityStore(target, secret=secret)
-                assert synced == [str(Path(td) / "dirs"), str(Path(td))], synced
+                real_td = _os.path.realpath(td)
+                assert synced == [str(Path(real_td) / "dirs"), real_td], synced
                 synced.clear()
                 AuthorityStore(target, secret=secret)  # now confirmed durable
                 assert synced == [], synced
@@ -2082,8 +2084,183 @@ def t_12b_one_durability_ledger() -> None:
             assert store.verify() is True
 
 
+def t_12b_head_absence_publication_and_symlinks() -> None:
+    """Round 9: an unreadable head is not absence; a repair whose open fails
+    is retryable; a head is unpublished from before its rename until its
+    directory sync; a symlinked log or head is never verified or written."""
+    import errno as _errno
+    import os as _os
+    import pathlib as _pathlib
+
+    import host_broker
+    from host_broker import AuthorityStore, HostBroker, MockObserver, StoreAppendError
+
+    secret = b"host-only-secret-key"
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(_os.path.realpath(td))
+
+        # 1. Unreadable head over an empty log: never mistaken for a new store.
+        root = td / "eio"
+        store = AuthorityStore(root / "receipts.log", secret=secret)
+        assert store.verify() is True, "a new, empty store with no head verifies"
+        head_path = store.head_path
+        real_read_text = _pathlib.Path.read_text
+
+        def read_text(self, *a, **k):
+            if self == head_path:
+                raise OSError(_errno.EIO, "injected: head unreadable")
+            return real_read_text(self, *a, **k)
+
+        _pathlib.Path.read_text = read_text
+        try:
+            assert store.verify() is False, "EIO on the head is not absence"
+            broker = HostBroker(store, MockObserver({}))
+            assert broker.store_ok is False, broker.recover()
+            try:
+                store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+                raise AssertionError("no genesis head over an unreadable head")
+            except StoreAppendError as exc:
+                assert exc.committed is False and exc.unverified is True
+            assert not head_path.exists() and not store.path.exists()
+        finally:
+            _pathlib.Path.read_text = real_read_text
+        assert HostBroker(store, MockObserver({})).store_ok is True
+
+        # 2. repair_head: a failure to open the log is retryable, not a sync
+        # failure; the retry fsyncs the log before publishing the head.
+        root = td / "open"
+        store = AuthorityStore(root / "receipts.log", secret=secret)
+        store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        lag_head = store.head_path.read_bytes()
+        last = store.append({"kind": "event", "event": "note", "dedup_id": "b"})
+        store.head_path.write_bytes(lag_head)  # one-row lag after a "restart"
+        host_broker._LEDGER.forget(store.path)
+        store = AuthorityStore(root / "receipts.log", secret=secret)
+        real_open = _pathlib.Path.open
+
+        def open_fails(self, mode="r", *a, **k):
+            if self == store.path and "a" in mode:
+                raise OSError(_errno.EMFILE, "injected: open failed")
+            return real_open(self, mode, *a, **k)
+
+        _pathlib.Path.open = open_fails
+        try:
+            assert store.repair_head() is False
+        finally:
+            _pathlib.Path.open = real_open
+        assert last["payload_digest"] not in store._unsynced, "open failure is retryable"
+        assert store.head_path.read_bytes() == lag_head
+        trace: list[str] = []
+        real_fsync, real_replace = host_broker.os.fsync, host_broker.os.replace
+        log_ino = _os.stat(store.path).st_ino
+
+        def fsync(fd):
+            trace.append("log" if _os.fstat(fd).st_ino == log_ino else "other")
+            return real_fsync(fd)
+
+        def replace(src, dst):
+            trace.append("replace:" + Path(dst).name)
+            return real_replace(src, dst)
+
+        host_broker.os.fsync, host_broker.os.replace = fsync, replace
+        try:
+            assert store.repair_head() is True and store.verify() is True
+        finally:
+            host_broker.os.fsync, host_broker.os.replace = real_fsync, real_replace
+        assert trace.index("log") < trace.index("replace:receipts.log.head"), trace
+
+        # 3. Publication: the head is unpublished from before os.replace until
+        # the directory sync; a failed rename keeps the predecessor verifiable.
+        real_replace = host_broker.os.replace
+        root = td / "publish"
+        store = AuthorityStore(root / "receipts.log", secret=secret)
+        store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        before = store.head_path.read_bytes()
+        seen_during_rename: list[bool] = []
+
+        def replace_observes(src, dst):
+            seen_during_rename.append(host_broker._LEDGER.entries_pending(root))
+            result = real_replace(src, dst)
+            # Between the rename and the directory sync the new head is on
+            # disk; no reader in this process may verify it yet.
+            seen_during_rename.append(store.verify())
+            return result
+
+        host_broker.os.replace = replace_observes
+        try:
+            store.append({"kind": "event", "event": "note", "dedup_id": "b"})
+        finally:
+            host_broker.os.replace = real_replace
+        assert seen_during_rename == [True, False], seen_during_rename
+        assert not host_broker._LEDGER.entries_pending(root)
+        assert store.verify() is True
+
+        def replace_fails(src, dst):
+            raise OSError(_errno.EIO, "injected: rename failed")
+
+        published = store.head_path.read_bytes()
+        assert published != before
+        host_broker.os.replace = replace_fails
+        try:
+            store.append({"kind": "event", "event": "note", "dedup_id": "c"})
+            raise AssertionError("a failed rename is an uncertain append")
+        except StoreAppendError as exc:
+            assert exc.committed is None
+        finally:
+            host_broker.os.replace = real_replace
+        assert store.head_path.read_bytes() == published, "predecessor intact"
+        assert not host_broker._LEDGER.entries_pending(root), "mark withdrawn"
+        assert not list(root.glob("*.tmp")), "no temp head left behind"
+        # The predecessor anchors the row before the new one: the one-row lag
+        # this process can repair.
+        assert store.repair_head() is True and store.verify() is True
+
+        # 4. File symlinks: a symlinked log or head is never verified or written.
+        real_dir = td / "real"
+        real_dir.mkdir()
+        target = AuthorityStore(real_dir / "receipts.log", secret=secret)
+        target.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        link_dir = td / "links"
+        link_dir.mkdir()
+        try:
+            (link_dir / "receipts.log").symlink_to(real_dir / "receipts.log")
+            (link_dir / "receipts.log.head").symlink_to(real_dir / "receipts.log.head")
+            linked = True
+        except (OSError, NotImplementedError):
+            linked = False  # e.g. Windows without the symlink privilege
+        if linked:
+            aliased = AuthorityStore(link_dir / "receipts.log", secret=secret)
+            assert aliased.verify() is False, "a symlinked log is not verified"
+            log_bytes = (real_dir / "receipts.log").read_bytes()
+            head_bytes = (real_dir / "receipts.log.head").read_bytes()
+            try:
+                aliased.append({"kind": "event", "event": "note", "dedup_id": "b"})
+                raise AssertionError("append through a symlinked log")
+            except StoreAppendError as exc:
+                assert exc.committed is False
+            assert aliased.repair_head() is False
+            assert (link_dir / "receipts.log.head").is_symlink(), "link not replaced"
+            assert (real_dir / "receipts.log").read_bytes() == log_bytes
+            assert (real_dir / "receipts.log.head").read_bytes() == head_bytes
+            assert target.verify() is True
+            # A directory alias still names the same, real entries.
+            dir_alias = td / "dir-alias"
+            try:
+                dir_alias.symlink_to(real_dir, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                via = AuthorityStore(dir_alias / "receipts.log", secret=secret)
+                assert via.path == real_dir / "receipts.log"
+                assert via.verify() is True
+                via.append({"kind": "event", "event": "note", "dedup_id": "c"})
+                assert target.verify() is True and len(target.records()) == 2
+
+
 def run() -> int:
     checks = [
+        ("12b head absence, publication, symlinks",
+         t_12b_head_absence_publication_and_symlinks),
         ("12b one durability ledger", t_12b_one_durability_ledger),
         ("12b sync failures are process-wide", t_12b_sync_failures_are_process_wide),
         ("12b chain checked on append + close", t_12b_chain_checked_on_append_and_close),

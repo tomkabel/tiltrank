@@ -326,7 +326,14 @@ class AuthorityStore:
     def __init__(self, path: Path, secret: bytes):
         if not isinstance(secret, (bytes, bytearray)) or not secret:
             raise ValueError("secret must be non-empty bytes")
-        self.path = Path(path)
+        # The directory is symlink-resolved once, here, so the files written,
+        # the files fsynced and the directory synced after a create or rename
+        # are all the same entries, whatever alias the caller used. The log
+        # and head names themselves must not be symlinks (``_file_symlinks``):
+        # a rename over a symlinked head would replace the link, not the file,
+        # and a sync of this directory would not cover the target's entry.
+        given = Path(path)
+        self.path = _resolved(given.parent) / given.name
         # The tail anchor is a sidecar, never part of the append-only log: it
         # lets verify() distinguish "this is the whole chain" from "the newest
         # rows were truncated". It contains the last seq and payload digest plus
@@ -337,6 +344,12 @@ class AuthorityStore:
         # only in-memory knowledge repair_head() trusts beyond the files.
         self._unanchored: dict | None = None
         _make_dirs_durable(self.path.parent)
+
+    def _file_symlinks(self) -> bool:
+        """True when the log or the head is itself a symlink. Such a store is
+        never verified and never written: its entries live in a directory this
+        store does not sync, so nothing about their durability is known."""
+        return os.path.islink(self.path) or os.path.islink(self.head_path)
 
     @property
     def _unsynced(self) -> set[str]:
@@ -385,40 +398,78 @@ class AuthorityStore:
         tmp = self.head_path.with_name(
             f"{self.head_path.name}.{secrets.token_hex(8)}.tmp"
         )
+        if self._file_symlinks():
+            raise OSError("refusing to replace a symlinked head")
         try:
             with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp, self.head_path)
         except BaseException:
             try:
                 tmp.unlink()
             except OSError:
                 pass
             raise
-        # The rename itself lives in the directory entry: sync it so a crash
-        # cannot roll the published head back to its predecessor. Until that
-        # sync succeeds the new head is visible but not published: the ledger
-        # keeps every snapshot unverified, and only a later successful
-        # directory sync (here or in repair_head) publishes it.
+        # The rename lives in the directory entry, so the new head is not
+        # published until the directory sync after it succeeds. The store
+        # directory goes on the ledger *before* the rename, so no reader in
+        # this process can verify the new head in the window between the
+        # rename and the sync. If the rename itself fails, the predecessor head
+        # is untouched (os.replace is atomic), so the mark is withdrawn unless
+        # it was already there from an earlier unsynced rename.
+        already = _LEDGER.entries_pending(self.path.parent)
+        _LEDGER.entries_unsynced(self.path.parent)
+        try:
+            os.replace(tmp, self.head_path)
+        except BaseException:
+            if not already:
+                _LEDGER.entries_synced(self.path.parent)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+        # Clears the mark only when the sync succeeds; a failure leaves it,
+        # and only repair_head() (via recover/reconcile) retries the sync.
         self._sync_entries()
 
     def _read_head(self) -> dict | None:
-        """The signed head, or None when absent, unreadable or forged.
+        """The signed head, or None when absent, unreadable or forged."""
+        return self._head_status()[1]
+
+    def _head_status(self) -> tuple[str, dict | None]:
+        """``(status, head)`` from one read of the signed head.
+
+        ``status`` is ``"absent"`` only when the head file is confirmed not to
+        exist (``FileNotFoundError``). Any other read error (EIO, EACCES, a
+        path component that is not a directory) is ``"unreadable"``: the head
+        may exist, so it is never mistaken for a new, empty store. A head that
+        reads but does not decode, or whose MAC fails, is ``"invalid"``; a good
+        one is ``"valid"`` and returned.
 
         ``seq == 0`` is the genesis head written before the first row: it says
         "this store exists and is empty", so the first row's lost head update
         is the same recognisable one-row lag as any later one.
         """
-        if not self.head_path.exists():
-            return None
         try:
-            head = json.loads(self.head_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            # Unreadable, undecodable, or nested past the decoder's limit:
-            # nothing this store signed, so the head is unverified.
-            return None
+            raw = self.head_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return "absent", None
+        except (OSError, ValueError):
+            # An I/O or metadata error, or invalid UTF-8: the head's existence
+            # and content are both unknown.
+            return "unreadable", None
+        try:
+            head = json.loads(raw)
+        except (ValueError, RecursionError):
+            # Undecodable, or nested past the decoder's limit: nothing this
+            # store signed, so the head is unverified.
+            return "invalid", None
+        checked = self._checked_head(head)
+        return ("valid", checked) if checked is not None else ("invalid", None)
+
+    def _checked_head(self, head: object) -> dict | None:
         if not isinstance(head, dict):
             return None
         seq = head.get("seq")
@@ -510,13 +561,15 @@ class AuthorityStore:
         needs_genesis = False
         try:
             lines = self._split(text)
+            if self._file_symlinks():
+                raise ValueError("log or head is a symlink")
             if not lines:
                 if _LEDGER.entries_pending(self.path.parent):
                     raise ValueError("signed head not durably published")
-                head = self._read_head()
+                status, head = self._head_status()
                 if head is None:
-                    if self.head_path.exists():
-                        raise ValueError("head unreadable over an empty log")
+                    if status != "absent":
+                        raise ValueError(f"head {status} over an empty log")
                     needs_genesis = True
                 elif head["seq"] != 0:
                     raise ValueError("head anchors rows the log no longer has")
@@ -672,12 +725,16 @@ class AuthorityStore:
         # append, repair, recover and closed lookup reads this snapshot.
         if _LEDGER.blocks(self.path, chain):
             return None
-        head = self._read_head()
+        if self._file_symlinks():
+            return None
+        status, head = self._head_status()
         if not chain:
-            # An empty store verifies with no head, or with its genesis head.
-            if head is None:
-                return [] if not self.head_path.exists() else None
-            return [] if head["seq"] == 0 else None
+            # An empty store verifies with a head confirmed absent (a new
+            # store), or with its genesis head. An unreadable head is not
+            # absence: it may anchor rows this read could not see.
+            if status == "absent":
+                return []
+            return [] if head is not None and head["seq"] == 0 else None
         if head is None:
             return None
         if (
@@ -788,6 +845,8 @@ class AuthorityStore:
             earlier = previous
         if not (current or earlier):
             return False
+        if self._file_symlinks():
+            return False
         try:
             # Same ordering as append(): the row (and any restored delimiter)
             # is made durable before a head is published over it. The row may
@@ -795,7 +854,14 @@ class AuthorityStore:
             # ran, so the sync is issued here, through a fresh descriptor,
             # whether or not the framing needed repair. See the durability
             # note in docs/host-contract.md for what this can and cannot prove.
-            with self.path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle = self.path.open("a", encoding="utf-8", newline="\n")
+        except OSError:
+            # Opening failed: nothing was written and no sync of the row was
+            # attempted, so nothing about its durability was learned. The
+            # row stays eligible; a later repair retries from the open.
+            return False
+        try:
+            with handle:
                 if not self._framed(text):
                     handle.write("\n")
                 handle.flush()

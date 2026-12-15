@@ -205,7 +205,26 @@ Directory sync is skipped on Windows, which cannot open a directory for
 `repair_head()` publishes a head only after `fsync`ing the log through a fresh
 descriptor (and syncing its directory), whether or not the newline needed
 restoring, because the row may have been written by a process that never got
-to sync it.
+to sync it. A failure to *open* the log there is retryable: nothing was written
+and no sync was attempted, so the row is not recorded as unsynced and a later
+repair starts again from the open. A failed write, flush or `fsync` is
+permanent for the process (below).
+
+A head is absent only when reading it raises `FileNotFoundError`. Any other
+read error (EIO, EACCES, a non-directory path component) or invalid UTF-8 makes
+the head **unreadable**, which is never treated as absence: an empty log with
+an unreadable head is unverified (`recover()` reports `store_verified: False`)
+and `append()` refuses to write a genesis head over it. Only a head confirmed
+absent lets an empty, new store verify.
+
+The store directory is symlink-resolved once, in the constructor, so the files
+written, the files `fsync`ed and the directory synced after a create or rename
+are the same entries under any directory alias. The log and head names
+themselves must not be symlinks: a rename over a symlinked head replaces the
+link, not its target, and a sync of the store directory does not cover the
+target's entry. A store whose log or head is a symlink is never verified,
+`append()` refuses it (`committed=False`), `repair_head()` declines it, and no
+head is ever renamed over one.
 
 What this process knows is not durable lives in **one process-wide durability
 ledger**, keyed by the symlink-resolved path (so a store opened through an
@@ -217,7 +236,7 @@ verified snapshot that every `verify()`, `append()`, `repair_head()`,
 |---|---|---|
 | Unconfirmed directory | the constructor created it (registered the moment it exists, before its child is created) | a later sync of its parent succeeds |
 | Unsynced row | the row's write or data `fsync` failed, in `append()` or in a `repair_head()` sync (including the newline restore under a head that already names the row) | never in this process |
-| Unsynced store directory entries | the directory sync after a new log's creation or a head's `os.replace` failed, so the new head is visible but not published | a later directory sync of the store succeeds (`repair_head()` or the next head write) |
+| Unsynced store directory entries | set just *before* a head's `os.replace` (so no reader in the process can verify the new head between the rename and the sync), and when the directory sync after a new log's creation fails; withdrawn if the rename itself fails (the predecessor head is intact) | a later directory sync of the store succeeds, which only `repair_head()` attempts (via `recover()`/`reconcile`): while the entry is set every snapshot is unverified, so `append()` refuses and never reaches a head write |
 
 A snapshot that contains an unsynced row, or sits in a directory whose entries
 are unsynced, is unverified: `recover()` reports `store_verified: False`,
