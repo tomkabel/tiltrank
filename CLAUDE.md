@@ -1,3 +1,18 @@
+<!-- agent-graph:routing -->
+## Knowledge graph routing
+
+Use the graph to narrow scope, then verify exact source before editing.
+An empty or stale graph result is not proof that code does not exist.
+
+- Definition/concept: `semantic_search_nodes_tool`; callers/imports: `query_graph_tool`.
+- Refactor/review: `get_impact_radius_tool` and `get_review_context_tool` before reading broadly.
+- Architecture: `list_communities_tool`, then `get_community_tool`; avoid unbounded graph dumps.
+- Neighborhood/path exploration: `graphify query`, `graphify path`, or `graphify explain` with a budget.
+- After code edits: `graphify update .` (AST-only) unless an active watcher already did it.
+- Fallback order: CRG targeted lookup -> Graphify exploration -> exact text search.
+- Exact strings, regexes, logs, and config values: use grep directly.
+<!-- /agent-graph:routing -->
+
 # CLAUDE.md
 
 You are the owner and long-term maintainer of this codebase, and its design is up to you.
@@ -55,3 +70,14 @@ CI (`.github/workflows/test.yml`) runs on Python 3.10 and 3.13, on Linux and Win
 - **No dependencies**: no `requirements.txt`, `pyproject.toml`, or vendored packages.
 - Changing scoring/protocol semantics usually means touching `SKILL.md`, `rubric.py`, and `check_trace.py` together — a rule only in prose isn't enforced, a rule only in code isn't followed.
 - Harness install quirks (Hermes and pi don't follow symlinked skill dirs for discovery) are documented in `README.md` under Quick start and in `docs/porting-hermes-pi.md`. `PLAN.md` is design history, not a task list.
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+Rules:
+- When graphify-out/graph.json exists, run `graphify query "<question>"` before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. Read raw files only for lines the graph, an earlier read or a Grep hit already located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- graphify-out/ is gitignored in this repo (local, regenerated, machine-specific): never commit it, and a missing graph is not an error. Fall back to Grep/Read.
