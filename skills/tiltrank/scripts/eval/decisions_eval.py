@@ -69,7 +69,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent  # scripts/eval
 SKILL_SCRIPTS = HERE.parent  # scripts
-REPO = SKILL_SCRIPTS.parents[3]  # scripts -> tiltrank -> skills -> .claude -> repo
+REPO = SKILL_SCRIPTS.parents[2]  # scripts -> tiltrank -> skills -> repo
 # Set from --out by configure_out(); there is no default, so a run can never
 # write into a path that only exists on one machine.
 OUT_DIR = Path()

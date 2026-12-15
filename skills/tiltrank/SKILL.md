@@ -1,8 +1,8 @@
 ---
 name: tiltrank
 description: Choose between options with a scored, ask-first rubric. Use when the user hands you several candidate options and wants a reasoned, defensible pick — a transparent multi-criteria ranking, an overridable default, and an escalation path for close or high-stakes calls.
-allowed-tools: Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/rubric.py:*)
-version: 0.4.0
+allowed-tools: Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/rubric.py" *)
+version: 0.5.0
 author: Tom Kristian Abel (tkabel), Hermes Agent
 license: MPL-2.0
 platforms: [linux, macos, windows]
@@ -172,7 +172,7 @@ Run it. Resolve the script path from the skill's own directory, not from a guess
 
 | harness | invocation |
 |---|---|
-| Claude Code | `python3 ${CLAUDE_SKILL_DIR}/scripts/rubric.py` — `${CLAUDE_SKILL_DIR}` resolves to this skill's directory. Keep this prefix character for character, unquoted: it is the prefix the `allowed-tools` pre-approval matches |
+| Claude Code | `python3 "${CLAUDE_SKILL_DIR}/scripts/rubric.py"` — `${CLAUDE_SKILL_DIR}` resolves to this skill's directory. Quote the whole script path in Claude Code. Keep the invocation exactly as shown; if the narrow `allowed-tools` rule does not match, request approval for the call. |
 | Hermes Agent | `python3 "$skill_dir/scripts/rubric.py"` via the `terminal` tool. `skill_dir` is the directory `skill_view` reports for the loaded skill. |
 | pi | `python3 "{baseDir}/scripts/rubric.py"` via `bash`, when the harness substitutes `{baseDir}`. |
 
@@ -184,7 +184,7 @@ example uses abstract placeholders (`Option A` / `Option B`) precisely so it
 cannot be copy-pasted as a real payload:
 
 ```bash
-python3 <skill-dir>/scripts/rubric.py <<'JSON'
+python3 "<skill-dir>/scripts/rubric.py" <<'JSON'
 {"question": "{the user's question, verbatim}",
  "requirements": [
   {"id": "r1", "text": "{the hard need}", "quote": "{the user's words}", "kind": "hard", "source": "user"},
@@ -424,7 +424,7 @@ autonomous runs. The skill must handle it without inventing a user decision.
   (same `<skill-dir>` resolution as the scoring run):
 
 ```bash
-python3 <skill-dir>/scripts/rubric.py --log <<'JSON'
+python3 "<skill-dir>/scripts/rubric.py" --log <<'JSON'
 {"pick": "Option B", "escalated": false, "timed_out": false,
  "question": "{the user's question, verbatim}",
  "requirements": [ ...the same requirements... ],

@@ -13,8 +13,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-S = ROOT / ".claude/skills/tiltrank/scripts"
+from paths import SKILL
+
+S = SKILL / "scripts"
 EVAL = S / "eval"
 sys.path[:0] = [str(S), str(EVAL)]
 
@@ -795,7 +796,7 @@ def t_11d_idless_results_pair_in_call_order() -> None:
     ran before the rubric must not stand in for the rubric's own failed result.
     """
     ae = _adapters()
-    rubric_cmd = "python3 .claude/skills/tiltrank/scripts/rubric.py --json"
+    rubric_cmd = "python3 skills/tiltrank/scripts/rubric.py --json"
     base = [
         {"type": "tool_use", "name": "read_file", "input": {"path": "notes.md"}},
         {"type": "tool_use", "name": "terminal", "input": {"command": rubric_cmd}},

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail on any import outside the stdlib under the given root (default .claude).
+"""Fail on any import outside the stdlib under the given root (default skills).
 
 Covers `import x`, `from x import y`, `__import__("x")` and
 `importlib.import_module("x")`, including an imported alias of either. A dynamic import whose name is not a string
@@ -55,6 +55,6 @@ def offenders(root: Path) -> list[str]:
 
 
 if __name__ == "__main__":
-    found = offenders(Path(sys.argv[1] if len(sys.argv) > 1 else ".claude"))
+    found = offenders(Path(sys.argv[1] if len(sys.argv) > 1 else "skills"))
     print("\n".join(found) or "stdlib only")
     sys.exit(1 if found else 0)

@@ -60,5 +60,5 @@ recorded here did not match it and has been corrected.
 
 ```sh
 python3 verification/phase16.py
-python3 .claude/skills/tiltrank/scripts/eval/qualification.py
+python3 skills/tiltrank/scripts/eval/qualification.py
 ```

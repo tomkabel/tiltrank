@@ -2,11 +2,11 @@
 
 Before requesting review, confirm each item:
 
-- [ ] `python3 .claude/skills/tiltrank/scripts/test_rubric.py` passes locally
-- [ ] `python3 .claude/skills/tiltrank/scripts/eval/check_trace.py` passes locally
+- [ ] `python3 skills/tiltrank/scripts/test_rubric.py` passes locally
+- [ ] `python3 skills/tiltrank/scripts/eval/check_trace.py` passes locally
 - [ ] No new dependencies introduced (stdlib only — CI enforces this)
-- [ ] New behavior has a labelled fixture in `.claude/skills/tiltrank/scripts/eval/fixtures.json`, including a deliberately-broken variant that goes red
-- [ ] `claude plugin validate .claude/skills` passes (requires Claude Code installed)
+- [ ] New behavior has a labelled fixture in `skills/tiltrank/scripts/eval/fixtures.json`, including a deliberately-broken variant that goes red
+- [ ] `claude plugin validate . --strict` and `claude plugin validate skills --strict` pass (requires Claude Code installed)
 - [ ] CI is green on **both** Python 3.10 and 3.13
 
 ## Summary

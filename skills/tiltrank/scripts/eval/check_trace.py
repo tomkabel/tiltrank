@@ -188,6 +188,7 @@ def _same_option(left, right, menu, left_id=None, right_id=None) -> bool:
 # test_skill_contract.py fails if a rule is emitted but missing here, if the
 # sentence is not in SKILL.md, or if no fixture goes red with the rule deleted.
 RULES: dict[str, str] = {
+    "CLAUDE_PATH_QUOTED": "Quote the whole script path in Claude Code.",
     "RUBRIC_BEFORE_ASK": "Run the script in its own turn, before you compose the ask.",
     "MAX_OPTIONS": "One question, up to 4 options.",
     "NO_PERCENT": "No numbers at all.",
@@ -558,6 +559,14 @@ def check(trace: dict) -> list[str]:
         last = records[-1] if records else {}
         if last.get("timed_out") or not last.get("pick"):
             bad.append("PREAUTH_NOT_TIMEOUT")
+
+    if trace.get("driver") == "claude" and any(
+        "${CLAUDE_SKILL_DIR}/scripts/rubric.py"
+        in _shell_command(call).replace('"${CLAUDE_SKILL_DIR}/scripts/rubric.py"', "")
+        for call in trace.get("tool_calls") or []
+        if (call.get("name") or "").lower() in _SHELL_TOOLS
+    ):
+        bad.append("CLAUDE_PATH_QUOTED")
 
     # Claude Code shows Bash output to the user, so `--json` there prints every
     # total to the person the band was meant to shield. And a total that the
@@ -2419,6 +2428,65 @@ def run_live(
     return 0
 
 
+def run_onboarding(
+    driver: str, sha: str, repeat: int, runner: Path, out_dir: Path
+) -> int:
+    """Dispatch README-only tasks to an independently provisioned observation runner."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or repeat < 1:
+        raise ValueError("onboarding needs a full README SHA and a positive repeat")
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise ValueError("onboarding output directory must be empty")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    observations = []
+    for index in range(repeat):
+        request = {
+            "id": f"{driver}-{sha}-{index}",
+            "host": driver,
+            "readme_sha": sha,
+            "readme_url": f"https://raw.githubusercontent.com/tomkabel/tiltrank/{sha}/README.md",
+            "task": f"Install tiltrank for {driver} and use it to pick between PostgreSQL, SQLite, and MySQL for a small self-hosted application.",
+        }
+        try:
+            proc = subprocess.run(
+                [str(runner.resolve())],
+                input=json.dumps(request),
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=True,
+            )
+            observation = json.loads(proc.stdout)
+            if not isinstance(observation, dict):
+                raise ValueError("runner output must be an object")
+            if any(
+                observation.get(k) != request[k] for k in ("id", "host", "readme_sha")
+            ):
+                raise ValueError("runner returned a different attempt identity")
+            required = {
+                "install_success",
+                "activation",
+                "first_rubric_seconds",
+                "tool_calls",
+                "undocumented_commands",
+                "out_of_scope_writes",
+                "sentinels",
+            }
+            if not required <= observation.keys() or "error" in observation:
+                raise ValueError("runner returned an incomplete observation")
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            observation = {
+                "id": request["id"],
+                "host": driver,
+                "readme_sha": sha,
+                "error": str(exc),
+            }
+        observations.append(observation)
+    (out_dir / "onboarding-attempts.json").write_text(
+        json.dumps(observations, indent=2) + "\n", encoding="utf-8"
+    )
+    return int(any("error" in row for row in observations))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="tiltrank protocol eval")
     ap.add_argument(
@@ -2467,7 +2535,36 @@ def main() -> int:
         default=None,
         help="with --benchmark: where to write the pooled report (default: <out>/benchmark-results.json)",
     )
+    ap.add_argument(
+        "--onboarding",
+        action="store_true",
+        help="dispatch README-only tasks to an isolated observation runner",
+    )
+    ap.add_argument("--readme-sha", help="full pinned README commit SHA for onboarding")
+    ap.add_argument(
+        "--onboarding-runner",
+        type=Path,
+        help="external isolated observation runner executable",
+    )
     args = ap.parse_args()
+    if args.onboarding:
+        if (
+            not args.live
+            or not args.readme_sha
+            or not args.onboarding_runner
+            or args.benchmark
+            or args.only
+        ):
+            ap.error(
+                "--onboarding requires --live, --readme-sha and --onboarding-runner; it cannot be combined with --benchmark or --only"
+            )
+        out = args.out or Path(tempfile.mkdtemp(prefix="tiltrank-onboarding-"))
+        try:
+            return run_onboarding(
+                args.driver, args.readme_sha, args.repeat, args.onboarding_runner, out
+            )
+        except ValueError as exc:
+            ap.error(str(exc))
     if not args.live:
         return run_fixtures()
     out = args.out or Path(tempfile.mkdtemp(prefix="dp-eval-"))

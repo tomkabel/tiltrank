@@ -151,5 +151,5 @@ the release notes record both the failed gates and the residual uncertainty.
 
 ```sh
 python3 verification/phase16.py
-python3 .claude/skills/tiltrank/scripts/eval/qualification.py
+python3 skills/tiltrank/scripts/eval/qualification.py
 ```

@@ -11,7 +11,11 @@ the agent reads it.
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import os
+import subprocess
+import tempfile
 import re
 import sys
 from pathlib import Path
@@ -49,20 +53,38 @@ def table_rows(text: str) -> dict[str, list[str]]:
 
 
 def test_claude_invocation_is_what_allowed_tools_preapproves() -> None:
-    """The table's command must be a literal prefix of the pre-approval rule.
-
-    The table used to quote the path while the rule did not, so the command the
-    skill told the agent to run was not the one it pre-approved.
-    """
-    rule = re.search(r"^allowed-tools:\s*Bash\((.+?):\*\)\s*$", SKILL, re.M)
-    assert rule, "allowed-tools must pre-approve the rubric with a Bash(prefix:*) rule"
-    prefix = rule.group(1)
+    """Keep the permission narrow and exercise the exact command with a spaced path."""
+    rule = re.search(r"^allowed-tools:\s*Bash\((.+) \*\)\s*$", SKILL, re.M)
+    assert rule, "expected the scoped Bash rule"
     claude = table_rows(section("2. Score"))["Claude Code"][0]
     shown = re.search(r"`([^`]*rubric\.py[^`]*)`", claude)
     assert shown, claude
-    assert shown.group(1) == prefix, (
-        f"table runs {shown.group(1)!r}, allowed-tools approves {prefix!r}"
+    command = shown.group(1)
+    assert command == rule.group(1) == 'python3 "${CLAUDE_SKILL_DIR}/scripts/rubric.py"'
+    assert fnmatch.fnmatchcase(command + " --log", rule.group(1) + " *")
+    assert not fnmatch.fnmatchcase(
+        command.replace("rubric.py", "other.py") + " --log", rule.group(1) + " *"
     )
+    spaced = "/tmp/skill path"
+    assert fnmatch.fnmatchcase(
+        command.replace("${CLAUDE_SKILL_DIR}", spaced) + " --log",
+        rule.group(1).replace("${CLAUDE_SKILL_DIR}", spaced) + " *",
+    )
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory(prefix="skill path ") as directory:
+            script = Path(directory) / "scripts" / "rubric.py"
+            script.parent.mkdir()
+            script.write_text('print("path works")\n', encoding="utf-8")
+            result = subprocess.run(
+                command,
+                shell=True,
+                env={**os.environ, "CLAUDE_SKILL_DIR": directory},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert result.stdout.strip() == "path works"
+    assert "request approval for the call" in claude
 
 
 def test_invocation_instructions_do_not_contradict() -> None:
@@ -74,7 +96,7 @@ def test_invocation_instructions_do_not_contradict() -> None:
     )
     # The example block keeps the pre-approved shape: interpreter, path, heredoc.
     example = re.search(
-        r"```bash\n(python3 <skill-dir>/scripts/rubric\.py[^\n]*)\n", SKILL
+        r'```bash\n(python3 "<skill-dir>/scripts/rubric\.py"[^\n]*)\n', SKILL
     )
     assert example and "<<'JSON'" in example.group(1), (
         "the example must keep the heredoc form"

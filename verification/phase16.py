@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import math
 import sys
-from pathlib import Path
 from statistics import NormalDist
 
-ROOT = Path(__file__).resolve().parents[1]
-S = ROOT / ".claude/skills/tiltrank/scripts"
+from paths import ROOT, SKILL
+
+S = SKILL / "scripts"
 sys.path[:0] = [str(S), str(S / "eval")]
 FAILURES: list[str] = []
 

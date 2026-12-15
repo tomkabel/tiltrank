@@ -1,0 +1,12 @@
+{
+  "name": "tiltrank",
+  "author": {
+    "name": "Tom Kristian Abel"
+  },
+  "description": "Rank feasible options and ask for the final choice in Claude Code.",
+  "version": "0.5.0",
+  "license": "MPL-2.0",
+  "skills": [
+    "./tiltrank"
+  ]
+}

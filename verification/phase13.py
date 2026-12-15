@@ -12,8 +12,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-S = ROOT / ".claude/skills/tiltrank/scripts"
+from paths import ROOT, SKILL
+
+S = SKILL / "scripts"
 sys.path[:0] = [str(S), str(S / "eval")]
 FAILURES: list[str] = []
 
@@ -349,7 +350,7 @@ def t_13d_disposable_profile_diagnostics() -> None:
         for rel in ("SKILL.md", "scripts/rubric.py"):
             dest = local / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes((ROOT / ".claude/skills/tiltrank" / rel).read_bytes())
+            dest.write_bytes((SKILL / rel).read_bytes())
         assert tic.diagnose_profile(home, "claude", checkout_root=ROOT) == []
         home = tmp / "claude-stale"
         _write(home / ".claude/skills/tiltrank/SKILL.md", "old claude copy")
@@ -363,7 +364,7 @@ def t_13d_disposable_profile_diagnostics() -> None:
         home = tmp / "hermes-ok"
         _write(
             home / ".hermes/config.yaml",
-            f"skills:\n  external_dirs:\n    - {ROOT / '.claude/skills'}\n",
+            f"skills:\n  external_dirs:\n    - {SKILL.parent}\n",
         )
         assert tic.diagnose_profile(home, "hermes", checkout_root=ROOT) == []
 
@@ -371,7 +372,7 @@ def t_13d_disposable_profile_diagnostics() -> None:
         home = tmp / "hermes-stale"
         _write(
             home / ".hermes/config.yaml",
-            f"skills:\n  external_dirs:\n    - {ROOT / '.claude/skills'}\n",
+            f"skills:\n  external_dirs:\n    - {SKILL.parent}\n",
         )
         _write(home / ".hermes/skills/productivity/tiltrank/SKILL.md", "stale copy")
         issues = tic.diagnose_profile(home, "hermes", checkout_root=ROOT)
@@ -406,7 +407,7 @@ def t_13d_disposable_profile_diagnostics() -> None:
         )
         target = home / ".pi/agent/skills/tiltrank"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(ROOT / ".claude/skills/tiltrank", target_is_directory=True)
+        target.symlink_to(SKILL, target_is_directory=True)
         issues = tic.diagnose_profile(home, "pi", checkout_root=ROOT)
         assert any(i["code"] == "missing_extension" for i in issues), issues
         ext_issue = next(i for i in issues if i["code"] == "missing_extension")
@@ -416,14 +417,14 @@ def t_13d_disposable_profile_diagnostics() -> None:
         home = tmp / "hermes-dupe"
         _write(
             home / ".hermes/config.yaml",
-            f"skills:\n  external_dirs:\n    - {ROOT / '.claude/skills'}\n",
+            f"skills:\n  external_dirs:\n    - {SKILL.parent}\n",
         )
         local = home / ".hermes/skills/productivity/tiltrank"
         local.mkdir(parents=True)
         for rel in ("SKILL.md", "scripts/rubric.py"):
             dest = local / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes((ROOT / ".claude/skills/tiltrank" / rel).read_bytes())
+            dest.write_bytes((SKILL / rel).read_bytes())
         issues = tic.diagnose_profile(home, "hermes", checkout_root=ROOT)
         assert any(i["code"] == "duplicate_discovery" for i in issues), issues
 
@@ -432,7 +433,7 @@ def t_13d_disposable_profile_diagnostics() -> None:
         _write(home / ".pi/agent/settings.json", json.dumps({"packages": [str(ROOT / "extensions")]}))
         target = home / ".pi/agent/skills/tiltrank"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(ROOT / ".claude/skills/tiltrank", target_is_directory=True)
+        target.symlink_to(SKILL, target_is_directory=True)
         assert tic.diagnose_profile(home, "pi", checkout_root=ROOT) == []
 
         # Loaded location + content digest checked separately from tool availability.

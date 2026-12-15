@@ -1,0 +1,8 @@
+{
+  "skills": {
+    "version": "1.11.0",
+    "integrity": "sha512-vR7f/MGsM35UERuDF+puDh/7I4YtJEouYMnw1VplAeyvPLu9+sec4Cph6xsZbP0kUpQUEzczb1J5k1SUMFrfrw==",
+    "date": "2026-12-15",
+    "source": "verification/install-claims.json"
+  }
+}

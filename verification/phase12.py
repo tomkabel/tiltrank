@@ -13,8 +13,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-S = ROOT / ".claude/skills/tiltrank/scripts"
+from paths import ROOT, SKILL
+
+S = SKILL / "scripts"
 EVAL = S / "eval"
 sys.path[:0] = [str(S), str(EVAL)]
 FAILURES: list[str] = []

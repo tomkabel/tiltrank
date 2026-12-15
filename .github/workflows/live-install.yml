@@ -1,0 +1,60 @@
+name: live install (pending)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['*']
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-install-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  local-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Offline receipt validator tests (local only)
+        run: python3 .github/scripts/test_live_install_receipts.py
+
+  published-routes-pending:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Published routes are pending
+        run: |
+          echo '::notice::Published install receipts are pending trusted route runners and a complete reviewed tool inventory.'
+          echo 'No remote installation or publication was attempted.'
+          exit 1
+
+  aggregate:
+    if: always()
+    needs: [local-validation, published-routes-pending]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require offline checks and keep live gate pending
+        env:
+          LOCAL_RESULT: ${{ needs.local-validation.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$LOCAL_RESULT" != success ]; then
+            echo '::error::Local receipt validator checks did not succeed.'
+            exit 1
+          fi
+          if [ "$EVENT" != pull_request ]; then
+            echo '::error::Published install receipts are missing; live gate remains pending.'
+            exit 1
+          fi
+          echo '::notice::Local checks passed; no published install receipt exists.'

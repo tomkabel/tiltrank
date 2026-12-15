@@ -2,5 +2,7 @@
 # protection is what makes this binding; the file only names the reviewer.
 .github/workflows/ @tomkabel
 .github/dependabot.yml @tomkabel
-.claude/skills/tiltrank/scripts/ @tomkabel
-.claude/skills/tiltrank/SKILL.md @tomkabel
+
+/skills/tiltrank/ @tomkabel
+/.claude-plugin/ @tomkabel
+/package.json @tomkabel

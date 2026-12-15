@@ -6,13 +6,16 @@ claimed here.
 
 ## Frozen verifiers
 
-The results below were produced by exactly these verifier files. Their SHA-256
-digests (of the LF-terminated file, as committed) at the time of the final green
-run:
+The original Phase 13 run used `verification/phase13.py` with SHA-256
+`bb74cc97d56d3e7b276de05e73c04709826bab403bef5243089b9c7cd3175ca1`.
+Phase 18b changed its repository source paths to `skills/tiltrank`; the checks,
+fixtures and failure expectations were not changed. The pi verifier is unchanged.
+The active verifier digests below are for the path migration, not the original
+Phase 13 run. Digests use LF line endings.
 
 | File | SHA-256 |
 |---|---|
-| `verification/phase13.py` | `bb74cc97d56d3e7b276de05e73c04709826bab403bef5243089b9c7cd3175ca1` |
+| `verification/phase13.py` | `902c0ac2f5c9f61c98c80d18b07d7dc970b12486fe43e37cc08bc494ffa37872` |
 | `verification/phase13_pi.mjs` | `0824444a78bb139f53d31499b562be1805e5bcd2d0210622488be7015a69a111` |
 
 Check 13e in `verification/phase13.py` recomputes both digests and fails when
@@ -33,10 +36,15 @@ Hashing the committed blobs gives the same result on any platform:
 `phase13_pi.mjs`). A plain `sha256sum` of the working file matches only on an
 LF checkout.
 
-Results:
+Original Phase 13 results:
 
 - `python3 verification/phase13.py` → **8/8 passed**.
 - `node --experimental-strip-types verification/phase13_pi.mjs` → **all checks passed**.
+
+Phase 18b local path-migration verification: the Python verifier passed **8/8**,
+the pi verifier passed, and `verification/mutation_selftest.py` caught **15/15**
+mutations. The original Python verifier plus the repository source-path
+substitutions matches the migrated verifier byte for byte.
 
 ## Implementation summary
 

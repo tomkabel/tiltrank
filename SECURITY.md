@@ -46,7 +46,7 @@ The eval harness includes injection-shaped candidates — including a literal
 than executing them. If you change how candidate text is handled, re-run:
 
 ```bash
-python3 .claude/skills/tiltrank/scripts/eval/check_trace.py
+python3 skills/tiltrank/scripts/eval/check_trace.py
 ```
 
 and confirm the injection fixtures still pass.

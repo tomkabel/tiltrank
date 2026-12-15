@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import tiltrank, { sanitiseLabel } from "./tiltrank.ts";
 
-const SCRIPTS = fileURLToPath(new URL("../.claude/skills/tiltrank/scripts/", import.meta.url));
+const SCRIPTS = fileURLToPath(new URL("../skills/tiltrank/scripts/", import.meta.url));
 
 function pythonSanitise(inputs: string[]): string[] {
 	const out = execFileSync(
