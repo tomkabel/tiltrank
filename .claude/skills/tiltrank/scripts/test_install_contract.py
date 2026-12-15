@@ -177,11 +177,93 @@ def skill_digest(skill_dir) -> str:
     return digest.hexdigest()
 
 
+_YAML_ESCAPES = {
+    "0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n",
+    "v": "\v", "f": "\f", "r": "\r", "e": "\x1b", " ": " ", '"': '"',
+    "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0", "L": "\u2028",
+    "P": "\u2029",
+}  # fmt: skip
+_YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+
+
+def _decode_double_quoted(body: str) -> str:
+    """YAML double-quoted escapes (`\\\\`, `\\"`, `\\t`, `\\x41`, `\\u00e9`, ...)."""
+    out: list[str] = []
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\" or index + 1 >= len(body):
+            out.append(char)
+            index += 1
+            continue
+        code = body[index + 1]
+        width = _YAML_HEX_ESCAPES.get(code)
+        if width is not None:
+            digits = body[index + 2 : index + 2 + width]
+            if len(digits) == width and all(
+                d in "0123456789abcdefABCDEF" for d in digits
+            ):
+                out.append(chr(int(digits, 16)))
+                index += 2 + width
+                continue
+        elif code in _YAML_ESCAPES:
+            out.append(_YAML_ESCAPES[code])
+            index += 2
+            continue
+        out.append(char)  # not a YAML escape: keep the backslash as written
+        index += 1
+    return "".join(out)
+
+
 def _unquote(value: str) -> str:
+    """One YAML flow scalar as the path it denotes.
+
+    Single-quoted scalars escape a quote by doubling it (`'it''s'` is
+    `it's`); double-quoted ones use backslash escapes; plain scalars are
+    taken as written.
+    """
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1]
+        body = value[1:-1]
+        if value[0] == "'":
+            return body.replace("''", "'")
+        return _decode_double_quoted(body)
     return value
+
+
+def _split_flow_list(inner: str) -> list[str]:
+    """Split the inside of `[a, 'b, c', "d"]` on commas outside quotes."""
+    items: list[str] = []
+    current: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(inner):
+        char = inner[index]
+        if quote == '"':
+            if char == "\\" and index + 1 < len(inner):
+                current.append(inner[index : index + 2])
+                index += 2
+                continue
+            if char == '"':
+                quote = ""
+        elif quote == "'":
+            if char == "'":
+                if inner[index + 1 : index + 2] == "'":
+                    current.append("''")
+                    index += 2
+                    continue
+                quote = ""
+        elif char in "\"'" and not "".join(current).strip():
+            quote = char
+        elif char == ",":
+            items.append("".join(current))
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    items.append("".join(current))
+    return [item for item in items if item.strip()]
 
 
 def _strip_comment(line: str) -> str:
@@ -222,9 +304,13 @@ def _expand_home(entry: str) -> str:
 
     Hermes resolves `~/.agents/skills` against the running user's home, not
     the profile directory, so a literal `~` path would be checked relative to
-    the working directory and never found.
+    the working directory and never found. Any other entry keeps the exact
+    string the config wrote: a diagnosis must quote the user's own path, not a
+    normalised one (no dropped trailing slash, no flipped separators).
     """
-    return str(pathlib.Path(entry).expanduser())
+    if entry.startswith("~"):
+        return str(pathlib.Path(entry).expanduser())
+    return entry
 
 
 def _hermes_external_dirs(profile_dir) -> list[str]:
@@ -270,9 +356,8 @@ def _hermes_external_dirs(profile_dir) -> list[str]:
         if stripped.startswith("external_dirs:"):
             rest = stripped[len("external_dirs:") :].strip()
             if rest.startswith("[") and rest.endswith("]"):
-                for item in rest.strip("[]").split(","):
-                    if item.strip():
-                        dirs.append(_expand_home(_unquote(item)))
+                for item in _split_flow_list(rest[1:-1]):
+                    dirs.append(_expand_home(_unquote(item)))
                 in_external = False
             else:
                 in_external = True
@@ -287,16 +372,29 @@ def _remote_package_name(source: str) -> str:
     """The package or repository name an npm/git/URL source installs.
 
     `npm:@scope/name@1.0` -> `name`; `git:host/owner/name@v1`,
-    `https://host/owner/name.git` and `git@host:owner/name` -> `name`.
+    `git:host/owner/name@feature/branch`, `https://host/owner/name.git` and
+    `git@host:owner/name` -> `name`. A git revision starts at the first `@`
+    after the host, and may itself contain `/`, so it is cut off before the
+    last path component is read.
     """
-    rest = source.split(":", 1)[1] if source.startswith(("npm:", "git:")) else source
-    rest = rest.split("#", 1)[0].rstrip("/")
-    last = rest.replace(":", "/").rsplit("/", 1)[-1]
-    if source.startswith("npm:") and not last.startswith("@"):
-        last = last.split("@", 1)[0]
-    elif "@" in last:
-        last = last.split("@", 1)[0]
-    return last.removesuffix(".git").lower()
+    if source.startswith("npm:"):
+        spec = source[len("npm:") :]
+        if spec.startswith("@"):  # @scope/name[@version]
+            spec = "@" + spec[1:].split("@", 1)[0]
+        else:
+            spec = spec.split("@", 1)[0]
+        return spec.rstrip("/").rsplit("/", 1)[-1].lower()
+    rest = source[len("git:") :] if source.startswith("git:") else source
+    rest = rest.split("#", 1)[0]
+    if "://" in rest:  # https://[user@]host/owner/name[@rev]
+        rest = rest.split("://", 1)[1]
+        _authority, _, path = rest.partition("/")
+    elif rest.split("/", 1)[0].count(":") == 1:  # [user@]host:owner/name[@rev]
+        _authority, _, path = rest.partition(":")
+    else:  # host/owner/name[@rev]
+        _authority, _, path = rest.partition("/")
+    path = path.split("@", 1)[0].rstrip("/")
+    return path.rsplit("/", 1)[-1].removesuffix(".git").lower()
 
 
 def _is_tiltrank_dir(path: pathlib.Path) -> bool:
@@ -1049,8 +1147,10 @@ def test_hermes_comment_marker_inside_quotes_is_part_of_the_path() -> None:
         skills = home / "skills #1"
         config = home / ".hermes/config.yaml"
         config.parent.mkdir(parents=True)
+        # json.dumps writes a valid YAML double-quoted scalar, escaping the
+        # backslashes of a Windows path.
         for text in (
-            f'skills:\n  external_dirs:\n    - "{skills}"  # quoted\n',
+            f"skills:\n  external_dirs:\n    - {json.dumps(str(skills))}  # quoted\n",
             f"skills:\n  external_dirs: ['{skills}'] # inline\n",
         ):
             config.write_text(text, "utf-8")
@@ -1063,6 +1163,77 @@ def test_hermes_comment_marker_inside_quotes_is_part_of_the_path() -> None:
         assert diagnose_profile(home, "hermes") == []
         # Consumer 2: the loaded-skill lookup finds the same directory.
         assert _loaded_skill_dir(home, "hermes") == skills / "tiltrank"
+
+
+def test_hermes_quoted_paths_decode_like_yaml() -> None:
+    """`'it''s'` is `it's`; `"a\\\\b"` is `a\\b`; a quoted comma stays in the path."""
+    assert _unquote("'/tmp/it''s'") == "/tmp/it's"
+    assert _unquote('"/tmp/a\\\\b \\"q\\" \\u00e9"') == '/tmp/a\\b "q" \u00e9'
+    assert _unquote('"/tmp/keep\\q"') == "/tmp/keep\\q"  # not an escape
+    assert _unquote("/tmp/plain") == "/tmp/plain"
+    assert _split_flow_list("'a, b', \"c,d\", e") == ["'a, b'", ' "c,d"', " e"]
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        skills = home / "it's, here"
+        config = home / ".hermes/config.yaml"
+        config.parent.mkdir(parents=True)
+        quoted = "'" + str(skills).replace("'", "''") + "'"
+        for text in (
+            f"skills:\n  external_dirs:\n    - {quoted}  # block\n",
+            f"skills:\n  external_dirs: [{quoted}, '/nowhere/else'] # inline\n",
+        ):
+            config.write_text(text, "utf-8")
+            dirs = _hermes_external_dirs(home)
+            assert dirs[0] == str(skills), (text, dirs)
+            issues = diagnose_profile(home, "hermes")
+            assert issues and issues[0]["code"] == "missing_directory", issues
+            assert issues[0]["path"] == str(skills), issues
+        _copy_skill(ROOT / ".claude/skills/tiltrank", skills / "tiltrank")
+        for text in (
+            f"skills:\n  external_dirs:\n    - {quoted}\n",
+            f"skills:\n  external_dirs: [{quoted}]\n",
+        ):
+            config.write_text(text, "utf-8")
+            assert diagnose_profile(home, "hermes") == [], text
+            assert _loaded_skill_dir(home, "hermes") == skills / "tiltrank", text
+
+
+def test_hermes_external_dirs_keep_unexpanded_entries_verbatim() -> None:
+    """Only a leading `~` is rewritten; other entries keep the config's string."""
+    assert _expand_home("/srv/skills/") == "/srv/skills/"
+    assert _expand_home("relative/./skills") == "relative/./skills"
+    assert _expand_home("C:/mixed\\seps") == "C:/mixed\\seps"
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        config = home / ".hermes/config.yaml"
+        config.parent.mkdir(parents=True)
+        written = home.as_posix() + "/missing/./skills/"
+        config.write_text(f"skills:\n  external_dirs:\n    - '{written}'\n", "utf-8")
+        assert _hermes_external_dirs(home) == [written]
+        issues = diagnose_profile(home, "hermes")
+        assert issues[0]["path"] == written, issues
+
+
+def test_remote_package_name_strips_git_revisions() -> None:
+    cases = {
+        "git:github.com/tomkabel/tiltrank@feature/install": "tiltrank",
+        "git:github.com/tomkabel/tiltrank@v1": "tiltrank",
+        "git:github.com/tomkabel/tiltrank": "tiltrank",
+        "git:git@github.com:tomkabel/tiltrank@release/2.0": "tiltrank",
+        "git@github.com:tomkabel/tiltrank.git": "tiltrank",
+        "https://github.com/tomkabel/tiltrank.git@main": "tiltrank",
+        "https://user@github.com/tomkabel/tiltrank": "tiltrank",
+        "ssh://git@github.com/tomkabel/tiltrank@feat/x": "tiltrank",
+        "git:github.com/someone/other-ext@tiltrank": "other-ext",
+        "npm:@scope/tiltrank@1.0": "tiltrank",
+        "npm:tiltrank@1.7.0": "tiltrank",
+        "npm:@tiltrank/other": "other",
+    }
+    for source, name in cases.items():
+        assert _remote_package_name(source) == name, (
+            source,
+            _remote_package_name(source),
+        )
 
 
 def test_hermes_external_dirs_expand_home() -> None:

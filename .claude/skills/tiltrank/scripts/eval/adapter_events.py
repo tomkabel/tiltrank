@@ -116,7 +116,9 @@ def _text_of(value: object) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return " ".join(_text_of(v) for v in value)
+        # One block per line, so a diagnostic opening a later block still
+        # starts a line for `_FAIL_LINES`.
+        return "\n".join(_text_of(v) for v in value)
     if isinstance(value, dict):
         return str(value.get("text") or value.get("content") or "")
     return "" if value is None else str(value)
@@ -241,7 +243,16 @@ def _normalize_hermes(events: list[dict]) -> dict:
                 state,
                 event.get("id") or event.get("tool_use_id"),
                 failed,
-                f"{event.get('error') or ''} {_text_of(event.get('content'))}",
+                # Separate lines: a diagnostic at the start of `content` must
+                # still start a line when `error` is empty.
+                "\n".join(
+                    part
+                    for part in (
+                        str(event.get("error") or ""),
+                        _text_of(event.get("content")),
+                    )
+                    if part
+                ),
             )
         elif kind == "error":
             blob = str(event.get("error") or "")

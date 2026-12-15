@@ -86,6 +86,12 @@ again. It ends in one of:
 - `pending_reconcile`: still unknown, still a mismatch, or the store does not
   verify yet. Nothing is written.
 
+Reconciling a key that is no longer pending (it already closed, or the caller
+lost the first reply) reads the verified log instead: the newest authenticated
+receipt for that key gives `verified` with its `verified_final_state`. Nothing
+is appended and nothing is applied. A key with neither an intent nor a receipt,
+or a store that does not verify, gives `unknown`.
+
 `cancel` stops further `confirm` and `dispatch` for the decision. It does
 **not** clear a pending intent or write `effect_done`: the intent stays pending,
 `recover()` restores it after a restart, and only `reconcile` closes it. A
@@ -97,7 +103,14 @@ restart: `HostBroker(...)` calls `recover()`. It first runs `verify()` over the
 whole log and its signed head. A store that does not verify (truncated tail,
 edited row, an unauthenticated row such as a legacy decision line, or an append
 whose outcome is unknown) keeps `confirm`, `dispatch` and `dispatch_standing`
-denied as `store-unverified` until a later `recover()` verifies it. From a
+denied as `store-unverified` until a later `recover()` verifies it. One
+failure is repairable: a row write that succeeded followed by a head write that
+did not (a crash or transient storage error between the two). `recover()`
+re-anchors the head only when every row still authenticates and chains, and the
+newest row is the one a lost head update explains: the head anchors exactly the
+row before it, or this process remembers writing that row. No row is discarded,
+and authority resumes only once `verify()` then passes. A head ahead of the rows
+(truncation) or a missing head over a longer chain stays unverified. From a
 verified store it rebuilds the consumed grant ids, every intent without an
 `effect_done` row, which of them carry `effect_applied` evidence, and any
 receipt already written for them. Decisions are not persisted; after a restart

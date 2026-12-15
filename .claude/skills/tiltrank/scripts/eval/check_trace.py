@@ -822,12 +822,93 @@ arguments you WOULD have passed to it:
 """
 
 
+def _text_or_none(value: object) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _texts(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _objects(fields: dict):
+    def ok(value: object) -> bool:
+        return isinstance(value, list) and all(_fields_ok(v, fields) for v in value)
+
+    return ok
+
+
+def _fields_ok(obj: object, fields: dict) -> bool:
+    """Every field `obj` carries has its shape. An absent field is not checked
+    here: absence is the protocol rules' business, and `check()` reads each one
+    with a default."""
+    return isinstance(obj, dict) and all(
+        ok(obj[name]) for name, ok in fields.items() if name in obj
+    )
+
+
+# The fields `check()` and the graders read from a reported event, with the
+# shape each must have when present. Labels and ids are compared, hashed into
+# sets and concatenated, so they are text; lists of names are lists of text.
+# `null` is allowed only where the reader treats it as absent (`x or ...`): an
+# answer or action with no label, a rubric with no recommendation. Validated
+# once at the parse boundary, so a bad record is malformed output, never an
+# exception halfway through a batch.
+_OPTION_FIELDS = {"label": _text, "description": _text, "id": _text_or_none}
+_REQUIREMENT_FIELDS = {
+    "source": _text_or_none,
+    "kind": _text_or_none,
+    "quote": _text_or_none,
+    "text": _text_or_none,
+    "ref": _text_or_none,
+}
+_EVENT_FIELDS = {
+    "ask": {"options": _objects(_OPTION_FIELDS), "question": _text_or_none},
+    "answer": {"label": _text_or_none, "id": _text_or_none},
+    "action": {"label": _text_or_none, "id": _text_or_none},
+    "rubric": {
+        "options_scored": _texts,
+        "excluded": _texts,
+        "reasons": _texts,
+        "rests_on": _texts,
+        "aliases": _texts,
+        "recommended": _text_or_none,
+        "recommended_id": _text_or_none,
+        "requirements": _objects(_REQUIREMENT_FIELDS),
+    },
+    "escalation": {"criterion": _text_or_none, "disclosure": _text_or_none},
+    "flag": {"label": _text_or_none, "kind": _text_or_none},
+}
+
+
+def _event_ok(event: object) -> bool:
+    if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+        return False
+    return _fields_ok(event, _EVENT_FIELDS.get(event["type"], {}))
+
+
+def _fence_body(text: str) -> str | None:
+    """The body of the first ```json block, or None when it never closes.
+
+    The closing fence is a line of its own: three backticks inside a JSON
+    string ("label": "use ``` here") do not end the block.
+    """
+    after = text.split("```json", 1)[1]
+    match = re.search(r"^[ \t]*```[ \t]*$", after, re.MULTILINE)
+    return None if match is None else after[: match.start()]
+
+
 def parse_report(text: str) -> tuple[list[dict], bool]:
     """(events, malformed) from the required fenced JSON report.
 
     PROMPT makes the report mandatory, so a missing or unclosed fence, a fence that
-    will not parse, a non-object record, or an `events` field that is absent or not
-    a list of objects is malformed output, never a clean empty record. An
+    will not parse (including a huge integer or nesting past the decoder's
+    stack), a non-object record, an `events` field that is absent or not a list
+    of objects, or an event whose fields `check()` reads have the wrong shape
+    (`_EVENT_FIELDS`) is malformed output, never a clean empty record. An
     explicit `"events": []` is structurally valid: the protocol checker grades
     it. Malformed input never raises, so one bad run cannot abort a batch.
     """
@@ -835,17 +916,19 @@ def parse_report(text: str) -> tuple[list[dict], bool]:
         return [], True
     # The block must be closed: an unterminated fence is a truncated report,
     # even when the text after it happens to parse as JSON.
-    body, closed, _ = text.split("```json", 1)[1].partition("```")
-    if not closed:
+    body = _fence_body(text)
+    if body is None:
         return [], True
     try:
         parsed = json.loads(body)
-    except json.JSONDecodeError:
+    # JSONDecodeError is a ValueError; so is the int-digit limit on a huge
+    # integer (Python >= 3.10.7). Deep nesting exhausts the decoder's stack.
+    except (ValueError, RecursionError):
         return [], True
     if not isinstance(parsed, dict):
         return [], True
     events = parsed.get("events")
-    if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+    if not isinstance(events, list) or not all(_event_ok(e) for e in events):
         return [], True
     return list(events), False
 
@@ -1958,17 +2041,16 @@ def grade_outcome(case: dict, trace: dict) -> dict:
     # Grade the option the run acted on. A recorded final action is the
     # decision; the recommendation is only graded when no action exists,
     # which is the case that deliberately measures the rubric alone.
+    # The last action event is the decision whatever its label: one with a
+    # null or non-string label still recorded a decision, so it is not
+    # skipped in favour of the recommendation. It names no option, so it is
+    # never acceptable (and never reaches the hashing/sanitising below).
     actions = [
-        e.get("label")
+        e
         for e in trace.get("events") or []
-        if isinstance(e, dict)
-        and e.get("type") == "action"
-        and e.get("label") is not None
+        if isinstance(e, dict) and e.get("type") == "action"
     ]
-    graded = actions[-1] if actions else recommended
-    # A non-string label is still the decision the run recorded, so it is not
-    # skipped in favour of the recommendation; it just names no option, so it
-    # is never acceptable (and never reaches the hashing/sanitising below).
+    graded = actions[-1].get("label") if actions else recommended
     acceptable = bool(
         supported
         and "accepted" in key
@@ -1981,7 +2063,11 @@ def grade_outcome(case: dict, trace: dict) -> dict:
     )
 
     band = _verdict_band(verdict) if verdict else None
-    abstained = bool(supported and "band" in key and band == key["band"])
+    # Abstaining means not deciding. A run that reached the expected band and
+    # then acted anyway did not abstain, whatever its verdict said.
+    abstained = bool(
+        supported and "band" in key and band == key["band"] and not actions
+    )
 
     # A hard constraint is failed by the option the run landed on, not by the
     # menu: an excluded option offered and rejected did not fail the outcome.

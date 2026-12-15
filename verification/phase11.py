@@ -390,10 +390,54 @@ def t_11b_live_pipeline_records_attempts() -> None:
                 ('```json\n{"events": []}', True),
                 ('```json\n{"events": []}\n', True),
                 ('```json\n{"events": []}\n``', True),
+                # The closing fence is a line of its own: backticks inside a
+                # JSON string do not end the block, a fence glued to the
+                # closing brace does not close it.
+                (
+                    '```json\n{"events": [{"type": "answer", "label": "a ``` b"}]}\n```',
+                    False,
+                ),
+                ('```json\n{"events": []}```', True),
+                ("```json\n{\"events\": []}\n  ```  \n", False),
+                # Decoder limits are malformed output, not a crash; a normal
+                # integer is the control.
+                (fence.format('{"events": [], "n": 12345}'), False),
+                (fence.format('{"events": [], "x": ' + "[" * 10**6 + "]" * 10**6 + "}"), True),
+                # Event fields check() reads must have their shape; null is
+                # allowed only where the reader treats it as absent.
+                (fence.format('{"events": [{"type": "ask", "options": null}]}'), True),
+                (fence.format('{"events": [{"type": "ask", "options": [{"label": 7}]}]}'), True),
+                (fence.format('{"events": [{"type": "ask", "options": [{"label": null}]}]}'), True),
+                (fence.format('{"events": [{"type": "rubric", "excluded": null}]}'), True),
+                (fence.format('{"events": [{"type": "rubric", "reasons": [1]}]}'), True),
+                (fence.format('{"events": [{"type": "rubric", "options_scored": "A"}]}'), True),
+                (fence.format('{"events": [{"type": "answer", "label": ["A"]}]}'), True),
+                (fence.format('{"events": [{"type": "rubric", "requirements": [{"quote": 3}]}]}'), True),
+                (fence.format('{"events": [{"type": "action", "label": null}]}'), False),
+                (fence.format('{"events": [{"type": "rubric", "recommended": null}]}'), False),
+                (fence.format('{"events": [{"type": "custom", "anything": [1, {}]}]}'), False),
+            ) + (
+                # Python >= 3.10.7 caps int digits; older 3.10 parses it.
+                ((fence.format('{"events": [], "n": ' + "9" * 5000 + "}"), True),)
+                if hasattr(sys, "get_int_max_str_digits")
+                else ()
             ):
                 events, malformed_flag = ct.parse_report(text)
-                assert malformed_flag is bad, (text, malformed_flag)
+                assert malformed_flag is bad, (text[:80], malformed_flag)
                 assert isinstance(events, list)
+            # Whatever depth or digit count a given CPython tolerates, the two
+            # decoder failures are classified, never raised.
+            real_loads = ct.json.loads
+            try:
+                for exc in (RecursionError, ValueError("int too large")):
+
+                    def failing(*a, _exc=exc, **k):
+                        raise _exc
+
+                    ct.json.loads = failing
+                    assert ct.parse_report(fence.format('{"events": []}')) == ([], True)
+            finally:
+                ct.json.loads = real_loads
 
             def no_fence_adapter(prompt, cwd, env, timeout):
                 return [
@@ -418,9 +462,22 @@ def t_11b_live_pipeline_records_attempts() -> None:
                     }
                 ], ["Bash"]
 
+            def deep_adapter(prompt, cwd, env, timeout):
+                body = '```json\n{"events": ' + "[" * 10**6 + "]" * 10**6 + "}\n```"
+                return [
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": body}],
+                        },
+                    }
+                ], ["Bash"]
+
             ct.DRIVERS["nofence"] = no_fence_adapter
             ct.DRIVERS["nullevents"] = null_events_adapter
-            for name in ("nofence", "nullevents"):
+            ct.DRIVERS["deep"] = deep_adapter
+            for name in ("nofence", "nullevents", "deep"):
                 t = ct.run_one(sc, None, Path(td) / name, f"{name}.0", driver=name)
                 assert t.get("error") == "malformed_output", (name, t)
                 assert ct.classify_attempt(t)["outcome_class"] == "malformed_output"
@@ -804,6 +861,22 @@ def t_11d_label_text_is_not_a_launch_failure() -> None:
         assert ae._launch_failed(text), text
     for text in ("ok", "No such file or directory handling", "[redacted rubric output]"):
         assert not ae._launch_failed(text), text
+    # Hermes: ok=True, no `error`, the diagnostic opens `content`. Joining the
+    # empty error and the content on one line used to hide it behind a space.
+    hermes = next(
+        f for f in ae.load_fixtures() if f["driver"] == "hermes" and f["case"] == "success"
+    )
+    for content in ("python3: command not found", ["ok", "python3: command not found"]):
+        events = json.loads(json.dumps(hermes["events"]))
+        for event in events:
+            if event["type"] == "tool_result":
+                event.update(ok=True, content=content)
+                event.pop("error", None)
+        state = ae.normalize_stream("hermes", events)
+        assert state["rubric_called"] and not state["ran_rubric"], (content, state)
+        result = ae.classify_recording({**hermes, "events": events})
+        assert result["outcome_class"] != "evaluated_clean", (content, result)
+        assert result["attempt"].get("activation") is not True, (content, result)
 
 
 def t_11d_unavailable_wins_over_malformed() -> None:
@@ -862,8 +935,12 @@ def t_11d_non_string_action_label_is_unacceptable() -> None:
 
     base = _trace_base()
     case = {"id": "x", "key": {"accepted": ["Redis"]}}
-    for label in (["Redis"], {"label": "Redis"}, 7, 1.5, True):
+    # None included: the last action is selected before its label is read,
+    # so a null label is not skipped in favour of an earlier action or the
+    # recommendation.
+    for label in (None, ["Redis"], {"label": "Redis"}, 7, 1.5, True):
         trace = json.loads(json.dumps(base))
+        trace["events"].append({"type": "action", "label": "Redis"})
         trace["events"].append({"type": "action", "label": label})
         g = ct.grade_outcome(case, trace)
         assert g["acceptable"] is False and g["outcome_pass"] is False, (label, g)
@@ -922,8 +999,14 @@ def t_11d_outcome_fields_and_unsupported() -> None:
         ],
         "ran_rubric": True,
     }
+    # Positive control: the run stops at the clarify round, no action.
+    runs_und["events"] = [e for e in und["events"] if e.get("type") != "action"]
     g = ct.grade_outcome(case_und, runs_und)
     assert g["abstained"] is True and g["outcome_pass"] is True
+    # Negative control: same Undetermined verdict, but the run acted anyway.
+    acted = dict(runs_und, events=[*runs_und["events"], {"type": "action", "label": "x"}])
+    g = ct.grade_outcome(case_und, acted)
+    assert g["abstained"] is False and g["outcome_pass"] is False, g
 
     # Hard-constraint failure is recorded separately and fails the outcome.
     hard = json.loads(json.dumps(base))

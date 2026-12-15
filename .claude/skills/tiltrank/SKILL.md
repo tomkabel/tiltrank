@@ -441,8 +441,8 @@ JSON
   `choices_offered` and `menu_revision` so the record keeps the pick with the
   offered menu/revision (the host broker, not the log, enforces revisions); an id resolves only against that payload, never the recommendation. Labels that differ only in case or width (`Alpha`, `Ａｌｐｈａ`) are distinct options: a pick matching both is rejected until you send its `pick_id`. Supplied ids must be unique; a `pick_id` sent with another option's label is a mismatch, so resend the pair the user chose rather than re-scoring.
 - **A rejected override is its own row, not a pick.** Excluded or never-offered
-  options (label or opaque id) are attempted overrides; log them with
-  `rubric.append_override_attempt` as `override_attempt` rows (`pick: null`), never decisions.
+  options (label or opaque id) are attempted overrides: the `--log` run that rejects the pick
+  (exit 1) appends an `override_attempt` row (`pick: null`), never a decision. Then re-ask.
 - **Pass the pick label verbatim.** `diverged` compares the sanitised `pick` against
   the recommended label, so a paraphrase records an override that never happened.
   A *synthesis* of two options is not a paraphrase of either: add the hybrid to the

@@ -1729,6 +1729,53 @@ def test_unknown_opaque_id_is_kept_and_logged_as_an_attempt() -> None:
     assert row["decision_state"]["confirmed_pick"] is None
 
 
+def test_cli_log_records_an_attempted_override_as_its_own_row() -> None:
+    """SKILL.md's only allowed command must be able to write the row it requires."""
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        env = {"TILTRANK_LOG_BASE": tmp}
+        never_offered = _twins(pick="Beta", choices_offered=["id-a", "id-b"])
+        unknown_id = _twins(pick_id="not-on-the-menu")
+        for payload in (never_offered, unknown_id):
+            proc = cli(payload, "--log", str(log), env=env)
+            assert proc.returncode == 1, proc.stderr
+            assert "override_attempt row" in proc.stderr, proc.stderr
+        rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        assert [r["kind"] for r in rows] == ["override_attempt"] * 2, rows
+        assert all(r["pick"] is None for r in rows)
+        assert rows[0]["decision_state"]["attempted_override"] == "Beta"
+        assert rows[1]["decision_state"]["attempted_id"] == "not-on-the-menu"
+        assert all(r["decision_state"]["confirmed_pick"] is None for r in rows)
+
+        # Not overrides: new free text, an ambiguous label, an id/label
+        # mismatch. Rejected, and nothing is written for them.
+        for payload in (
+            _twins(pick="Gamma"),
+            _twins(pick="alpha"),
+            _twins(pick="Beta", pick_id="id-a"),
+        ):
+            proc = cli(payload, "--log", str(log), env=env)
+            assert proc.returncode == 1 and "override_attempt" not in proc.stderr, (
+                payload,
+                proc.stderr,
+            )
+        assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+        # Without --log nothing is written, and the pick is still rejected.
+        proc = cli(never_offered, env=env)
+        assert proc.returncode == 1 and "override_attempt row (pick" not in proc.stderr
+        # The CLI keeps its own containment: a log outside the base is refused.
+        with tempfile.TemporaryDirectory() as other:
+            outside = Path(other) / "x.log"
+            proc = cli(never_offered, "--log", str(outside), env=env)
+            assert proc.returncode == 1 and not outside.exists(), proc.stderr
+    raises(
+        lambda: _rubric.append_override_attempt(
+            Path(tmp) / "d.log", _twins(pick="Gamma"), ranked(_twins()["choices"])
+        ),
+        containing="not an attempted override",
+    )
+
+
 def test_log_rows_carry_the_ids_decision_state_resolved_against() -> None:
     supplied = _twins(pick="Alpha", pick_id="id-a")
     generated = {

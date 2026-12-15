@@ -163,6 +163,9 @@ class AuthorityStore:
         # an HMAC over them; the secret itself is never written.
         self.head_path = Path(str(self.path) + ".head")
         self._secret = bytes(secret)
+        # The row this process wrote whose head update then failed. It is the
+        # only in-memory knowledge repair_head() trusts beyond the files.
+        self._unanchored: dict | None = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def _mac(self, payload_digest: str, prev: str) -> str:
@@ -254,9 +257,16 @@ class AuthorityStore:
         try:
             with handle:
                 handle.write(line)
-            self._write_head(record)
         except Exception as exc:  # noqa: BLE001 - the row may be on disk
             raise StoreAppendError(f"append uncertain: {exc}", committed=None) from exc
+        try:
+            self._write_head(record)
+        except Exception as exc:  # noqa: BLE001 - the row is on disk, the head is stale
+            self._unanchored = record
+            raise StoreAppendError(
+                f"append uncertain: head not updated: {exc}", committed=None
+            ) from exc
+        self._unanchored = None
         return record
 
     def records(self) -> list[dict]:
@@ -305,30 +315,88 @@ class AuthorityStore:
         both files with a consistently signed chain remains out of scope
         because the store has no external anchor.
         """
-        lines = self._lines()
-        prev = GENESIS
-        last_record: dict | None = None
-        for index, line in enumerate(lines, 1):
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                return False
-            if not self.verify_record(record):
-                return False
-            if record.get("seq") != index or record.get("prev") != prev:
-                return False
-            prev = record["payload_digest"]
-            last_record = record
+        chain = self._chain()
+        if chain is None:
+            return False
         head = self._read_head()
-        if last_record is None:
+        if not chain:
             # An empty store verifies only when no anchor claims otherwise.
-            return head is None and not lines
+            return head is None
         if head is None:
             return False
         return (
-            head["seq"] == last_record["seq"]
-            and head["payload_digest"] == last_record["payload_digest"]
+            head["seq"] == chain[-1]["seq"]
+            and head["payload_digest"] == chain[-1]["payload_digest"]
         )
+
+    def _chain(self) -> list[dict] | None:
+        """Every row, when all of them authenticate and chain; else None."""
+        prev = GENESIS
+        chain: list[dict] = []
+        for index, line in enumerate(self._lines(), 1):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                return None
+            if not self.verify_record(record):
+                return None
+            if record.get("seq") != index or record.get("prev") != prev:
+                return None
+            prev = record["payload_digest"]
+            chain.append(record)
+        return chain
+
+    def repair_head(self) -> bool:
+        """Re-anchor a head left one row behind by a failed head write.
+
+        The row write succeeded and the head update did not (a crash or a
+        transient storage error between the two). Every row must still
+        authenticate and chain, and the newest row must be the one a lost head
+        update explains: the on-disk head anchors exactly the row before it,
+        or there is no head yet and this process remembers writing that row.
+        Anything else (a head ahead of the rows, a missing head on a longer
+        chain, a torn or edited row) could be truncation or tampering and stays
+        unverified. No row is ever discarded. Returns ``verify()``.
+        """
+        if self.verify():
+            return True
+        chain = self._chain()
+        if not chain:
+            return False
+        last = chain[-1]
+        head = self._read_head()
+        anchored = head is not None and any(
+            head["seq"] == row["seq"]
+            and head["payload_digest"] == row["payload_digest"]
+            for row in chain[:-1]
+        )
+        remembered = self._unanchored
+        if (
+            remembered is not None
+            and remembered.get("payload_digest") == last["payload_digest"]
+        ):
+            # This process wrote the newest row itself: any earlier anchor (or
+            # none, for a first row) is a head it failed to advance.
+            explained = anchored or (head is None and len(chain) == 1)
+        else:
+            # After a restart only the one-row lag a single lost head write
+            # leaves is explained; a longer gap stays unverified.
+            explained = (
+                anchored
+                and len(chain) > 1
+                and head is not None
+                and head["seq"] == chain[-2]["seq"]
+            )
+        if not explained:
+            return False
+        try:
+            self._write_head(last)
+        except OSError:
+            return False
+        if not self.verify():
+            return False
+        self._unanchored = None
+        return True
 
 
 class MockObserver:
@@ -463,7 +531,10 @@ class HostBroker:
         not (a truncated tail, an edited row, an unauthenticated legacy row, an
         append whose outcome is unknown) keeps ``confirm`` and both dispatch
         paths denied as ``store-unverified`` until a later ``recover()``
-        verifies it. Advisory history belongs in its own log, never in the
+        verifies it. A head left one row behind by a failed head write is
+        re-anchored first (``AuthorityStore.repair_head``), and only when every
+        row authenticates and chains; authority resumes only after ``verify()``
+        then passes. Advisory history belongs in its own log, never in the
         authority store effects resume from.
 
         From a verified store: every intent row consumed its grant; an intent
@@ -475,7 +546,7 @@ class HostBroker:
         restart, and ``confirm`` keeps denying any decision whose effect is
         pending.
         """
-        if not self.store.verify():
+        if not self.store.verify() and not self.store.repair_head():
             self.store_ok = False
             return {"store_verified": False, "pending": sorted(self.pending)}
         self.store_ok = True
@@ -788,16 +859,18 @@ class HostBroker:
           effect never ran; the intent closes once the store verifies again.
         * ``pending_reconcile`` — still unknown, a mismatch, or the store
           cannot be trusted yet. Nothing is written.
+
+        A key that is no longer pending (already closed, or reconciled again
+        after a lost reply) is answered from the verified log: its newest
+        authenticated receipt gives ``verified`` with that receipt's
+        ``verified_final_state``. Nothing is appended and nothing is applied.
+        A key with neither an intent nor a receipt stays ``unknown``.
         """
-        if reconcile_key in self.pending and not self.store_ok:
+        if not self.store_ok:
             self.recover()
         pending = self.pending.get(reconcile_key)
         if pending is None:
-            return {
-                "status": "unknown",
-                "reason": "nothing-pending",
-                "verified_final_state": None,
-            }
+            return self._closed_outcome(reconcile_key)
         if not self.store_ok:
             return self._still_pending(reconcile_key, "store-unverified")
         if pending.get("phase") in ("intent-uncertain", "intent-durable"):
@@ -903,6 +976,47 @@ class HostBroker:
             if exc.committed is not False:
                 self.store_ok = False
             raise
+
+    def _closed_outcome(self, reconcile_key: object) -> dict:
+        """Answer a non-pending key from authenticated receipts only."""
+        unknown = {
+            "status": "unknown",
+            "receipt": None,
+            "reason": "nothing-pending",
+            "verified_final_state": None,
+        }
+        if not isinstance(reconcile_key, str) or not self.store_ok:
+            if isinstance(reconcile_key, str) and not self.store_ok:
+                unknown["reason"] = "store-unverified"
+            return unknown
+        namespace, _, ident = reconcile_key.partition(":")
+        if namespace == "decision":
+            field = "decision_id"
+        elif namespace == "standing":
+            field = "dedup_id"
+        else:
+            return unknown
+        # Standing receipts carry revision None (they are outside a menu);
+        # confirmed receipts always carry the frozen revision. That keeps a
+        # decision id that happens to look like "standing:..." in its own lane.
+        standing = namespace == "standing"
+        found = None
+        for row in self.store.records():
+            if (
+                row.get("kind") == "receipt"
+                and row.get(field) == ident
+                and (row.get("revision") is None) == standing
+                and self.store.verify_record(row)
+            ):
+                found = row  # newest wins
+        if found is None:
+            return unknown
+        return {
+            "status": "verified",
+            "receipt": found,
+            "reason": None,
+            "verified_final_state": found.get("verified_final_state"),
+        }
 
     def _stored_receipt(self, dedup_id: object) -> dict | None:
         for row in self.store.records():

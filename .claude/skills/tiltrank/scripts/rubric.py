@@ -1594,11 +1594,13 @@ def _raise_for_unconfirmed(state: dict[str, object]) -> None:
     if state["attempted_override"]:
         raise ValueError(
             f"'pick' {state['attempted_override']!r} is excluded or was not in "
-            "'choices_offered'. Record it as an attempted override, not a confirmed pick"
+            "'choices_offered': an attempted override, not a confirmed pick "
+            "(with --log it is recorded as an override_attempt row)"
         )
     raise ValueError(
         "'pick_id' names no offered option. Opaque ids are resolved only against "
-        "this payload's choices; identity is never inferred from the recommendation"
+        "this payload's choices; identity is never inferred from the recommendation "
+        "(with --log it is recorded as an override_attempt row)"
     )
 
 
@@ -1743,36 +1745,12 @@ def append_override_attempt(
     describe an attempted override with no confirmed pick.
 
     The log is an operator convenience, not a tamper-evident ledger — the same
-    containment and O_NOFOLLOW append rules as :func:`append_log` apply.
+    containment and O_NOFOLLOW append rules as :func:`append_log` apply. The
+    CLI writes the same row: ``rubric.py --log`` with a pick that is an
+    attempted override appends it and still exits 1, because nothing was
+    confirmed.
     """
-    state = decision_state(payload, verdict)
-    if state["attempted_override"] is None and state["attempted_id"] is None:
-        # An unknown opaque id with no label is still an attempt worth keeping:
-        # it is recorded in attempted_id, never as a confirmed pick.
-        raise ValueError(
-            "not an attempted override: decision_state found neither an "
-            "attempted_override nor an attempted_id"
-        )
-    if state["confirmed_pick"] is not None:
-        raise ValueError(
-            "an attempted override cannot also confirm a pick; "
-            f"confirmed_pick={state['confirmed_pick']!r}"
-        )
-    record = {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "schema_version": 2,
-        "kind": "override_attempt",
-        "weights": dict(payload.get("weights") or DEFAULT_WEIGHTS),  # type: ignore[arg-type]
-        "choices": _log_rows(payload),
-        "question": sanitise_label(payload.get("question")) or None,
-        "requirements": list(verdict.requirements),
-        "verdict": _verdict_to_dict(verdict),
-        "escalated": payload.get("escalated"),
-        "pick": None,
-        "timed_out": False,
-        "decision_state": state,
-        "diverged": None,
-    }
+    record = _override_attempt_record(payload, verdict)
     # `path` is an explicit Path from a programmatic caller, not the CLI's
     # attacker-controlled --log string. Anchor containment at the log's own
     # directory so this works wherever the artifact lives; resolve_log_path
@@ -1789,6 +1767,67 @@ def append_override_attempt(
             os.environ.pop("TILTRANK_LOG_BASE", None)
         else:
             os.environ["TILTRANK_LOG_BASE"] = old_base
+    _append_record(target, record)
+
+
+def is_override_attempt(payload: Mapping[str, object], verdict: Verdict) -> bool:
+    """True when the pick is an attempted override and nothing else.
+
+    An excluded or never-offered option (by label or id), or an unknown opaque
+    id. Not new free text (a revised decision to score first), an ambiguous
+    label, or an id paired with another option's label: those are the caller's
+    to resend, not the user's override to record.
+    """
+    state = decision_state(payload, verdict)
+    return (
+        state["confirmed_pick"] is None
+        and (
+            state["attempted_override"] is not None or state["attempted_id"] is not None
+        )
+        and not state["revised_decision_required"]
+        and not state.get("ambiguous_pick")
+        and not state.get("id_label_mismatch")
+    )
+
+
+def _override_attempt_record(payload: Mapping[str, object], verdict: Verdict) -> dict:
+    state = decision_state(payload, verdict)
+    if state["attempted_override"] is None and state["attempted_id"] is None:
+        # An unknown opaque id with no label is still an attempt worth keeping:
+        # it is recorded in attempted_id, never as a confirmed pick.
+        raise ValueError(
+            "not an attempted override: decision_state found neither an "
+            "attempted_override nor an attempted_id"
+        )
+    if state["confirmed_pick"] is not None:
+        raise ValueError(
+            "an attempted override cannot also confirm a pick; "
+            f"confirmed_pick={state['confirmed_pick']!r}"
+        )
+    if not is_override_attempt(payload, verdict):
+        raise ValueError(
+            "not an attempted override: the pick is new free text, ambiguous, or "
+            "an id paired with another option's label"
+        )
+    return {
+        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "schema_version": 2,
+        "kind": "override_attempt",
+        "weights": dict(payload.get("weights") or DEFAULT_WEIGHTS),  # type: ignore[arg-type]
+        "choices": _log_rows(payload),
+        "question": sanitise_label(payload.get("question")) or None,
+        "requirements": list(verdict.requirements),
+        "verdict": _verdict_to_dict(verdict),
+        "escalated": payload.get("escalated"),
+        "pick": None,
+        "timed_out": False,
+        "decision_state": state,
+        "diverged": None,
+    }
+
+
+def _append_record(target: Path, record: Mapping[str, object]) -> None:
+    """Append one JSONL row to an already-resolved log path."""
     target.parent.mkdir(parents=True, exist_ok=True)
     # O_NOFOLLOW: a symlink swapped in after the check must not be followed.
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
@@ -1848,6 +1887,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: stdin is not valid JSON: {exc}", file=sys.stderr)
         return 2
 
+    verdict: Verdict | None = None
     try:
         if not isinstance(payload, dict) or "choices" not in payload:
             raise ValueError('stdin must be a JSON object with a "choices" list')
@@ -1861,6 +1901,22 @@ def main(argv: list[str] | None = None) -> int:
     except (KeyError, TypeError, ValueError) as exc:
         # Named, actionable errors: the agent reads this and corrects its own input.
         print(f"error: {exc}", file=sys.stderr)
+        if args.log and verdict is not None and is_override_attempt(payload, verdict):
+            # The pick is still rejected (exit 1), but the attempted override
+            # is recorded as its own row: the only allowed command writes it.
+            try:
+                _append_record(
+                    resolve_log_path(Path(args.log)),
+                    _override_attempt_record(payload, verdict),
+                )
+            except (LogPathError, ValueError) as log_exc:
+                print(f"error: {log_exc}", file=sys.stderr)
+            else:
+                print(
+                    f"recorded: an override_attempt row (pick: null) in {args.log}; "
+                    "nothing was confirmed. Ask again among the offered options",
+                    file=sys.stderr,
+                )
         return 1
 
     if args.log:

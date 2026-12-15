@@ -20,8 +20,18 @@ either file no longer matches this table, so a verifier edited after the
 recorded run cannot silently keep the old claim: re-run both verifiers and
 update the table in the same commit.
 
-Recompute with `sha256sum verification/phase13.py verification/phase13_pi.mjs`,
-or `python3 -c "import hashlib,pathlib; [print(p, hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()) for p in ('verification/phase13.py','verification/phase13_pi.mjs')]"`.
+Recompute them the way check 13e does: hash the bytes with CRLF folded to LF,
+so a Windows checkout (`core.autocrlf`) of an unchanged verifier gives the same
+digest:
+
+```
+python3 -c "import hashlib,pathlib; [print(p, hashlib.sha256(pathlib.Path(p).read_bytes().replace(b'\r\n', b'\n')).hexdigest()) for p in ('verification/phase13.py','verification/phase13_pi.mjs')]"
+```
+
+Hashing the committed blobs gives the same result on any platform:
+`git show HEAD:verification/phase13.py | sha256sum` (and likewise for
+`phase13_pi.mjs`). A plain `sha256sum` of the working file matches only on an
+LF checkout.
 
 Results:
 
@@ -37,7 +47,10 @@ Results:
   `append_log`. It delegates state classification to `decision_state` and
   refuses to write (`ValueError`, no row) unless `attempted_override` is set and
   `confirmed_pick` is `None`. It handles both an excluded label and an excluded
-  opaque `pick_id` over id-assigned choices. Containment and append use
+  opaque `pick_id` over id-assigned choices. The CLI SKILL.md tells the agent
+  to run writes the same row: `rubric.py --log` with a pick that is an
+  attempted override appends it and still exits 1, while new free text, an
+  ambiguous label or an id/label mismatch writes nothing. Containment and append use
   `resolve_log_path` plus `O_NOFOLLOW`, exactly as `append_log` does. Because the
   caller supplies an explicit `Path` (a programmatic API, not the CLI's
   attacker-controlled `--log` string), the containment base is anchored to that
@@ -96,9 +109,13 @@ phase 11 (18/18), phase 12 (8/8) and phase 14 (8/8) verifiers.
 
 ## What is not verified / pending
 
-- **CI wiring is pending final integration.** The workflow was not edited as
-  part of this slice; adding phase 13 to CI is left to the final integration
-  step. The green results above are from local runs only.
+- **CI runs both verifiers; the results recorded here are local.**
+  `.github/workflows/test.yml` runs `python3 verification/phase13.py` in the
+  Linux, Windows and macOS Python jobs and
+  `node --experimental-strip-types verification/phase13_pi.mjs` in the
+  extension job. The counts on this page come from local runs of the frozen
+  files above; a CI result is whatever the pull request's checks report for the
+  commit, and is not restated here.
 - No live model, live hook, live MCP elicitation or live host-broker enforcement
   was exercised. The revision statement in `adapter-parity.md` is a record-layer
   description; actual revision-grant enforcement belongs to the host broker and
