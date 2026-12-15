@@ -99,9 +99,17 @@ def _as_weights(
 
 
 def _criteria_for(choices: Sequence[Mapping[str, object]]) -> list[str]:
-    """Criterion order for a list-valued weight vector."""
+    """Criterion order for a list-valued weight vector.
+
+    Taken from the first *feasible* scored choice. An excluded row
+    (``feasible: false``) never enters the arithmetic, so it must not decide
+    which weight goes with which criterion either; a row with ``feasible``
+    absent or true counts.
+    """
     for choice in choices:
-        scores = choice.get("scores") if isinstance(choice, Mapping) else None
+        if not isinstance(choice, Mapping) or choice.get("feasible", True) is False:
+            continue
+        scores = choice.get("scores")
         if isinstance(scores, Mapping) and scores:
             return list(scores)
     return list(rubric.DEFAULT_WEIGHTS)

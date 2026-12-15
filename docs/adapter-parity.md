@@ -115,12 +115,18 @@ authorization; consequential actions still need their normal confirmation.
 ## Menu revisions and records
 
 Every adapter returns the label the user selected, and pi additionally returns
-the opaque id when one was supplied. A record binds `confirmed_pick` to
-`confirmed_id` and to the menu revision that was offered. A pick that names an
-excluded option, an option absent from `choices_offered`, or an unknown opaque
-id is an attempted override, not a confirmed decision. New free text is a
-revised decision that must be scored and confirmed before it is logged as a
-pick.
+the opaque id when one was supplied. A record pairs `confirmed_pick` with
+`confirmed_id`, and `decision_state` keeps the supplied `menu_revision` as
+given so a reader can compare it with the revision that was offered. The record
+does not verify that binding: revision grants are enforced by the host broker
+(`host_broker.py`, see `docs/host-contract.md`), not by the log. A pick that
+names an excluded option, an option absent from `choices_offered`, or an
+unknown opaque id is an attempted override, not a confirmed decision. A known
+`pick_id` sent with another option's label is an `id_label_mismatch`: both are
+kept and the caller resends a matching pair. New free text is a revised
+decision that must be scored and confirmed before it is logged as a pick.
+Supplied option ids must be unique within a menu; a duplicate is rejected
+before anything is ranked, resolved or logged.
 
 `append_override_attempt` records such a rejected answer separately. When
 `decision_state` reports an `attempted_override` with no `confirmed_pick`, it

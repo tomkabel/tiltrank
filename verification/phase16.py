@@ -174,6 +174,14 @@ def t_16_cluster_and_paired_power() -> None:
         n_end = q.paired_mcnemar_sample_size(a, b)
         assert n_end == 6 and 2 * 0.5**n_end <= 0.05 < 2 * 0.5 ** (n_end - 1)
     assert q.paired_mcnemar_sample_size(1.0, 0.0, alpha=0.01) == 8
+    # A rare but nonzero discordance is not the endpoint: it takes the normal
+    # formula (a huge N), never the 6-pair shortcut a variance tolerance gave.
+    for a, b in ((1e-13, 0.0), (0.0, 1e-13), (2e-13, 1e-13)):
+        pd_r = a + b
+        gap = pd_r - (a - b) ** 2
+        want = math.ceil(((za * math.sqrt(pd_r) + zb * math.sqrt(gap)) / (a - b)) ** 2)
+        got = q.paired_mcnemar_sample_size(a, b)
+        assert got == want and got > 6, (a, b, got, want)
 
 
 def t_16_status_and_release_checklist_docs() -> None:

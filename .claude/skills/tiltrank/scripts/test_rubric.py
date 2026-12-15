@@ -1626,7 +1626,73 @@ def test_eligibility_is_checked_on_the_resolved_row() -> None:
     assert excluded["attempted_id"] == "id-a"
     # An id naming one row cannot be paired with the exact label of its twin.
     mixed = _rubric.decision_state(dict(payload, pick="Alpha", pick_id="id-b"), verdict)
-    assert mixed["confirmed_pick"] is None and mixed["revised_decision_required"]
+    assert mixed["confirmed_pick"] is None and mixed["id_label_mismatch"]
+
+
+def test_id_label_mismatch_is_not_reported_as_new_free_text() -> None:
+    payload = _twins()
+    verdict = ranked(payload["choices"])
+    # id-b is Ａｌｐｈａ; "Beta" is another real row: a broken pair, not new text.
+    pair = dict(payload, pick="Beta", pick_id="id-b")
+    state = _rubric.decision_state(pair, verdict)
+    assert state["id_label_mismatch"] is True
+    assert state["revised_decision_required"] is False
+    assert state["attempted_override"] == "Beta" and state["attempted_id"] == "id-b"
+    assert state["confirmed_pick"] is None
+    raises(
+        lambda: _rubric.decision_fields(pair, verdict),
+        containing="name different options",
+    )
+    # Unknown label with a real id is still a broken pair, not free text to score.
+    unknown = dict(payload, pick="Gamma", pick_id="id-b")
+    raises(
+        lambda: _rubric.decision_fields(unknown, verdict), containing="Resend the pair"
+    )
+    # Free text from the Other box stays a revised decision.
+    other = dict(payload, pick="Gamma", pick_id="id-b", pick_source="other")
+    state = _rubric.decision_state(other, verdict)
+    assert state["revised_decision_required"] and not state["id_label_mismatch"]
+    raises(lambda: _rubric.decision_fields(other, verdict), containing="new free text")
+    # Label-only new text keeps the score-again instruction.
+    raises(
+        lambda: _rubric.decision_fields(dict(payload, pick="Gamma"), verdict),
+        containing="Score it as a labelled option",
+    )
+    # The CLI reports the mismatch, not a request to rescore.
+    proc = cli(pair)
+    assert proc.returncode == 1 and "name different options" in proc.stderr, proc.stderr
+
+
+def test_duplicate_supplied_ids_are_rejected_before_anything_resolves() -> None:
+    rows = [
+        dict(choice("A", fit_to_constraints=HIGH), id="same"),
+        dict(choice("B"), id="same"),
+    ]
+    raises(
+        lambda: _rubric.rank_choices(rows, requirements=SOFT),
+        containing="both carry the id",
+    )
+    raises(lambda: _rubric.assign_choice_ids(rows), containing="both carry the id")
+    raises(lambda: _rubric.menu_ids(rows), containing="both carry the id")
+    proc = cli({"choices": rows, "pick": "A"})
+    assert proc.returncode == 1 and "both carry the id" in proc.stderr, proc.stderr
+
+
+def test_generated_ids_never_take_a_supplied_id() -> None:
+    # Row 0 has no id; row 1 brings the id row 0 would have been generated.
+    taken = _rubric.option_id({"label": "Alpha"})
+    rows = [{"label": "Alpha"}, {"label": "Beta", "id": taken}, {"label": "Gamma"}]
+    ids = _rubric.menu_ids(rows)
+    assert ids[1] == taken  # supplied id kept unchanged
+    assert ids[0] != taken and len(set(ids)) == 3
+    # A generated id that collides with nothing is left exactly as before.
+    assert ids[2] == _rubric.option_id({"label": "Gamma"})
+    assert ids == [c["id"] for c in _rubric.assign_choice_ids(rows)]
+    # A supplied id equal to the label is still a supplied id: kept, and used
+    # for both resolution and the log rows.
+    same = [{"label": "Alpha", "id": "Alpha"}, {"label": "Beta"}]
+    assert _rubric.menu_ids(same)[0] == "Alpha"
+    assert [c["id"] for c in _rubric.assign_choice_ids(same)][0] == "Alpha"
 
 
 def test_ambiguous_label_pick_requires_an_id() -> None:

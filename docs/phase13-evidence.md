@@ -6,20 +6,26 @@ claimed here.
 
 ## Frozen verifiers
 
-The verifiers were treated as read-only. Their SHA-256 digests at the time of
-the final green run:
+The results below were produced by exactly these verifier files. Their SHA-256
+digests (of the LF-terminated file, as committed) at the time of the final green
+run:
 
 | File | SHA-256 |
 |---|---|
-| `verification/phase13.py` | `5b1a0287888c3f111df818260d43383f2406c7d3593619d59d7d28fdad4c789b` |
-| `verification/phase13_pi.mjs` | `92b4083533576c496c7733f201a3f3f43fa28ad8dc8480a26c55fa54c9e3e759` |
+| `verification/phase13.py` | `bb74cc97d56d3e7b276de05e73c04709826bab403bef5243089b9c7cd3175ca1` |
+| `verification/phase13_pi.mjs` | `0824444a78bb139f53d31499b562be1805e5bcd2d0210622488be7015a69a111` |
+
+Check 13e in `verification/phase13.py` recomputes both digests and fails when
+either file no longer matches this table, so a verifier edited after the
+recorded run cannot silently keep the old claim: re-run both verifiers and
+update the table in the same commit.
 
 Recompute with `sha256sum verification/phase13.py verification/phase13_pi.mjs`,
 or `python3 -c "import hashlib,pathlib; [print(p, hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()) for p in ('verification/phase13.py','verification/phase13_pi.mjs')]"`.
 
 Results:
 
-- `python3 verification/phase13.py` → **7/7 passed**.
+- `python3 verification/phase13.py` → **8/8 passed**.
 - `node --experimental-strip-types verification/phase13_pi.mjs` → **all checks passed**.
 
 ## Implementation summary

@@ -257,6 +257,35 @@ await checkAsync("multiSelect keeps comma-bearing and duplicate-label rows selec
 	assert.deepEqual(typed.other, []);
 });
 
+await checkAsync("multiSelect typed text: untruncated rows, label/row disagreement is ambiguous", async () => {
+	const run = tool();
+	const long = "L".repeat(118);
+	const longParams = optionParams(
+		[
+			{ label: long, description: "first", id: "one" },
+			{ label: long, description: "second", id: "two" },
+		],
+		{},
+		{ multiSelect: true, clarification: true },
+	);
+	const second = payload(await run(longParams, { select: never, input: async () => `${long} — second` }));
+	assert.deepEqual(second.pickIds, ["two"]);
+	assert.equal(second.ambiguous, undefined);
+	const clash = optionParams(
+		[
+			{ label: "A", id: "x1" },
+			{ label: "A", id: "x2" },
+			{ label: "A (2)", id: "x3" },
+		],
+		{},
+		{ multiSelect: true, clarification: true },
+	);
+	const split = payload(await run(clash, { select: never, input: async () => "A (2)" }));
+	assert.deepEqual(split.pickIds, []);
+	assert.deepEqual(split.ambiguous, ["A (2)"]);
+	assert.deepEqual(payload(await run(clash, { select: never, input: async () => "3" })).pickIds, ["x3"]);
+});
+
 await checkAsync("keyboard/index selection round-trips every option", async () => {
 	for (let idx = 0; idx < 4; idx++) {
 		const run = tool();

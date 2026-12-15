@@ -873,6 +873,9 @@ def rank_choices(
     hard_text = {r["id"]: r["text"] for r in reqs if r["kind"] == "hard"}
     if not isinstance(choices, list):
         raise ValueError(f"'choices' must be a list of option objects, got {choices!r}")
+    # Ids are identity: a duplicate is refused before anything is ranked,
+    # resolved as a pick, or logged.
+    check_supplied_ids(choices)
     ranked: list[Ranked] = []
     excluded: list[Ranked] = []
     cleaned: list[tuple[str, dict[str, float | None]]] = []
@@ -1264,16 +1267,50 @@ def option_id(choice: Mapping[str, object]) -> str:
     return f"opt-{_opaque_digest(canonical_key(label))}"
 
 
-def assign_choice_ids(choices: Sequence[Mapping[str, object]]) -> list[dict]:
-    """Return copies of ``choices`` with an opaque, stable ``id`` each.
+def _supplied_id(choice: Mapping[str, object]) -> str | None:
+    """A caller-supplied opaque id, or None when the row brings none."""
+    supplied = choice.get("id")
+    return supplied if isinstance(supplied, str) and supplied.strip() else None
 
-    Identity is the canonical label plus an ordinal among labels that
+
+def check_supplied_ids(choices: Sequence[object]) -> None:
+    """Refuse a menu in which two rows carry the same supplied id.
+
+    An opaque id is the identity a pick binds to. Two rows sharing one would
+    let ``pick_id`` resolve to neither (or, worse, to whichever came first) and
+    a log reader could not map the id back to a single scored row. The menu is
+    rejected before any pick is resolved or anything is logged.
+    """
+    seen: dict[str, int] = {}
+    for index, choice in enumerate(choices):
+        if not isinstance(choice, Mapping):
+            continue
+        supplied = _supplied_id(choice)
+        if supplied is None:
+            continue
+        if supplied in seen:
+            raise ValueError(
+                f"choices {seen[supplied]} and {index} both carry the id "
+                f"{supplied!r}. Every supplied option id must be unique in the menu"
+            )
+        seen[supplied] = index
+
+
+def assign_choice_ids(choices: Sequence[Mapping[str, object]]) -> list[dict]:
+    """Return copies of ``choices`` with an opaque, stable, unique ``id`` each.
+
+    A caller-supplied non-blank id is kept unchanged; duplicates among them are
+    rejected (:func:`check_supplied_ids`). Every supplied id is reserved before
+    any id is generated, so a generated id never takes one a later row brought.
+
+    A generated id is the canonical label plus an ordinal among labels that
     canonicalise together. The ordinal is assigned from a sorted view of that
     group, so reordering the rows does not change any id. Two rows whose labels
     canonicalise equal (``Ａｌｐｈａ`` / ``Alpha``) still receive distinct ids.
     A unique label keeps the same id that :func:`option_id` derives from its
-    canonical key, so a whole menu and a single-label diagnostic agree. A
-    caller-supplied id is preserved unless it is empty or merely the label.
+    canonical key, so a whole menu and a single-label diagnostic agree. Only a
+    generated id that collides with a reserved or already assigned one is
+    changed, by a deterministic suffix.
     """
     labelled: list[tuple[dict, str, str]] = []
     for raw in choices:
@@ -1282,6 +1319,7 @@ def assign_choice_ids(choices: Sequence[Mapping[str, object]]) -> list[dict]:
         item = dict(raw)
         label = sanitise_label(item.get("label", ""))
         labelled.append((item, label, canonical_key(label)))
+    check_supplied_ids(choices)
 
     groups: dict[str, list[int]] = {}
     for index, (_item, _label, key) in enumerate(labelled):
@@ -1303,19 +1341,23 @@ def assign_choice_ids(choices: Sequence[Mapping[str, object]]) -> list[dict]:
             payload = f"{key}\x00{label}\x00{rank}"
             generated[index] = f"opt-{_opaque_digest(payload)}"
 
-    used: set[str] = set()
+    supplied_ids = [_supplied_id(item) for item, _label, _key in labelled]
+    used: set[str] = {sid for sid in supplied_ids if sid is not None}
     result: list[dict] = []
-    for index, (item, label, _key) in enumerate(labelled):
-        supplied = item.get("id")
-        candidate = (
-            supplied
-            if isinstance(supplied, str) and supplied.strip() and supplied != label
-            else generated[index]
-        )
-        while candidate in used:
-            candidate = f"{candidate}-{index}"
-        used.add(candidate)
-        item["id"] = candidate
+    for index, (item, _label, _key) in enumerate(labelled):
+        supplied = supplied_ids[index]
+        if supplied is not None:
+            item["id"] = supplied
+        else:
+            base = candidate = generated[index]
+            attempt = 0
+            while candidate in used:
+                attempt += 1
+                candidate = (
+                    f"{base}-{index}" if attempt == 1 else f"{base}-{index}-{attempt}"
+                )
+            used.add(candidate)
+            item["id"] = candidate
         result.append(item)
     return result
 
@@ -1365,24 +1407,15 @@ def _resolve_choice(
 def menu_ids(choices: Sequence[object]) -> list[str | None]:
     """The id each row is offered under: a supplied id unchanged, else generated.
 
-    Supplied opaque ids are never rewritten, so a log reader can map
-    ``confirmed_id`` and offered ids back to scored rows without regenerating
-    anything. Rows without one get :func:`assign_choice_ids`' id, which keeps
-    canonically equal labels distinct. A non-object row has no id.
+    This is exactly :func:`assign_choice_ids`' mapping, so pick resolution and
+    the log rows use one validated set of ids. Supplied opaque ids are never
+    rewritten and must be unique, so a log reader can map ``confirmed_id`` and
+    offered ids back to scored rows without regenerating anything. A
+    non-object row has no id.
     """
     mappings = [c for c in choices if isinstance(c, Mapping)]
-    generated = iter(item["id"] for item in assign_choice_ids(mappings))
-    result: list[str | None] = []
-    for choice in choices:
-        if not isinstance(choice, Mapping):
-            result.append(None)
-            continue
-        fresh = next(generated)
-        supplied = choice.get("id")
-        result.append(
-            supplied if isinstance(supplied, str) and supplied.strip() else fresh
-        )
-    return result
+    assigned = iter(item["id"] for item in assign_choice_ids(mappings))
+    return [next(assigned) if isinstance(c, Mapping) else None for c in choices]
 
 
 def _offered_rows(
@@ -1432,8 +1465,11 @@ def decision_state(
     verdict ranked, never by the canonical key, so an excluded ``Alpha`` cannot
     make an eligible ``Ａｌｐｈａ`` unselectable, nor the reverse. An opaque
     ``pick_id`` is authoritative; a label-only pick that canonically matches
-    several rows is ``ambiguous_pick`` and needs an id. An unknown or rejected
-    id is kept in ``attempted_id``, separate from the attempted label.
+    several rows is ``ambiguous_pick`` and needs an id. A known ``pick_id``
+    whose ``pick`` label names a different option is ``id_label_mismatch``
+    (both kept; the caller resends a matching pair), not a revised decision:
+    only free text is asked to be scored again. An unknown or rejected id is
+    kept in ``attempted_id``, separate from the attempted label.
     """
     choices = payload.get("choices") or []
     if not isinstance(choices, list):
@@ -1461,6 +1497,7 @@ def decision_state(
     attempted_id: str | None = None
     revised = False
     ambiguous = False
+    mismatch = False
 
     def label_of(index: int) -> str:
         return sanitise_label(choices[index].get("label"))  # type: ignore[union-attr]
@@ -1490,8 +1527,13 @@ def decision_state(
             )
             if agrees:
                 settle(by_id[0], pick)
-            else:
+            elif pick_source == "other":
+                # Free text typed in the Other box, whatever id rode along.
                 attempted, attempted_id, revised = pick, pick_id, True
+            else:
+                # A real id with a label that names something else: a broken
+                # pair, not a new option. Keep both and ask for a matching pair.
+                attempted, attempted_id, mismatch = pick, pick_id, True
     elif pick is not None:
         attempted = pick
         index, ambiguous = _resolve_choice(choices, pick)
@@ -1505,6 +1547,7 @@ def decision_state(
         attempted = None
         attempted_id = None
         revised = False
+        mismatch = False
 
     abstention = payload.get("abstained") is True
     expired = payload.get("timed_out") is True
@@ -1516,6 +1559,7 @@ def decision_state(
         "attempted_override": attempted,
         "attempted_id": attempted_id,
         "ambiguous_pick": ambiguous,
+        "id_label_mismatch": mismatch,
         "confirmed_pick": confirmed_pick,
         "confirmed_id": confirmed_id,
         "abstention": abstention,
@@ -1529,6 +1573,12 @@ def decision_state(
 
 
 def _raise_for_unconfirmed(state: dict[str, object]) -> None:
+    if state.get("id_label_mismatch"):
+        raise ValueError(
+            f"'pick_id' {state['attempted_id']!r} and 'pick' "
+            f"{state['attempted_override']!r} name different options. Resend the "
+            "pair the user actually chose: that option's id with its own label"
+        )
     if state.get("ambiguous_pick"):
         raise ValueError(
             f"'pick' {state['attempted_override']!r} matches more than one option "

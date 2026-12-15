@@ -170,6 +170,23 @@ def t_14a_all_challengers_ties_reversals_and_invariance() -> None:
     prep = sensitivity.fixed_score_sensitivity(partial)
     assert prep["pairs"] and all(p["status"] == "unknown" for p in prep["pairs"]), prep
     assert {p["criterion"] for p in prep["pairs"]} == set(rubric.DEFAULT_WEIGHTS), prep
+    # A list weight vector is bound to criteria by the first *feasible* scored
+    # row. An excluded row listed first, scoring in a different key order,
+    # must not decide which weight belongs to which criterion.
+    live = [
+        _choice("L1", {"fit_to_constraints": 90, "reversibility": 30, "precedent": 60}),
+        _choice("L2", {"fit_to_constraints": 30, "reversibility": 90, "precedent": 60}),
+    ]
+    gone = _choice(
+        "Gone",
+        {"precedent": 90, "reversibility": 90, "fit_to_constraints": 90},
+        feasible=False,
+    )
+    vec = [0.6, 0.3, 0.1]
+    base = sensitivity.fixed_score_sensitivity(live, weights=vec)
+    lead = sensitivity.fixed_score_sensitivity([gone, *live], weights=vec)
+    assert lead["pairs"] == base["pairs"], (lead["pairs"], base["pairs"])
+    assert lead["eligible"] == base["eligible"]
 
 
 def t_14a_substitution_fixtures_and_collapse() -> None:
@@ -194,6 +211,13 @@ def t_14a_substitution_fixtures_and_collapse() -> None:
     reversed_ = list(leader)
     reversed_[0] = reversed_[1] = 3
     assert sensitivity.score_margin(reversed_, rival) < 0
+    # Weight slots follow the pair *average*, not the pair min or max. Here the
+    # average and max rank criterion 0 first (0.9 * -10 = -9); ordering by the
+    # min would put criterion 1 first and give 0.1 * -10 = -1.
+    assert sensitivity.score_margin([0, 4], [10, 4], [F(9, 10), F(1, 10)]) == -9
+    # Here the average and min rank criterion 1 first (0.1 * -4 = -2/5);
+    # ordering by the max would put criterion 0 first and give 0.9 * -4.
+    assert sensitivity.score_margin([1, 4], [5, 4], [F(9, 10), F(1, 10)]) == F(-2, 5)
 
     l2 = [3, 3, 5, 5, 5, 5]
     r2 = [5, 5, 3, 3, 3, 3]

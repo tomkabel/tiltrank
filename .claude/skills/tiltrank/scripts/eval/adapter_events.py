@@ -26,6 +26,7 @@ one provider and observes another is never substituted under the same key.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import check_trace as ct
@@ -62,11 +63,25 @@ _DENY_HINTS = (
 )
 # A tool result that reports the command itself never ran or crashed. Hosts do
 # not always set their error flag for a non-zero exit, so the text is checked
-# as well.
-_FAIL_HINTS = (
-    "command not found",
-    "no such file or directory",
-    "traceback (most recent call last)",
+# as well. Each pattern is the shape a shell or interpreter prints at the start
+# of a line, never a bare substring: a successful run echoes candidate labels,
+# and a label such as "No such file or directory handling" is not a failure.
+_FAIL_LINES = re.compile(
+    r"^(?:"
+    # sh/bash/dash: "python3: command not found", "bash: line 1: x: command not found"
+    r"(?:[\w./~-]+: )*(?:line \d+: )?[\w./~-]+: command not found"
+    # dash: "sh: 1: python3: not found"
+    r"|[\w./~-]+: \d+: [\w./~-]+: not found"
+    # zsh/fish: "zsh: command not found: python3", "fish: Unknown command: python3"
+    r"|(?:zsh|fish): (?:command not found|unknown command): \S+"
+    # the interpreter could not open the script
+    r"|[\w./~-]*python[\d.]*(?:\.exe)?: can't open file .*"
+    # the script crashed
+    r"|Traceback \(most recent call last\):"
+    # a non-zero exit the host reported in-band (Claude prefixes "Exit code N")
+    r"|Exit code [1-9]\d*"
+    r")\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -75,7 +90,11 @@ def _new_state() -> dict:
         "tool_order": [],
         "rubric_called": False,
         "rubric_ok": False,
-        "rubric_pending": [],
+        # Every tool call still waiting for its result, in call order, as
+        # (call id or None, is a rubric.py call). Results without an id pair
+        # with the oldest id-less call of any tool, so another tool's result
+        # never stands in for the rubric's.
+        "calls_pending": [],
         "ran_rubric": False,
         "reported": False,
         "denied": False,
@@ -111,15 +130,11 @@ def _has(text: str, needles: tuple[str, ...]) -> bool:
 def _note_text(state: dict, text: object) -> None:
     """Grade a fenced JSON record with the same rule as the live path.
 
-    A fence that will not parse, a record that is not an object, or an
+    A fence that is unclosed or will not parse, a record that is not an object, or an
     `events` field that is not a list of objects is malformed output.
     """
     blob = _text_of(text)
     if "```json" not in blob:
-        return
-    body = blob.split("```json", 1)[1]
-    if "```" not in body:
-        state["malformed"] = True
         return
     _, malformed = ct.parse_report(blob)
     if malformed:
@@ -133,30 +148,36 @@ def _note_call(state: dict, name: object, args: object, call_id: object = None) 
     command = (
         str((args or {}).get("command", "")) if isinstance(args, dict) else str(args)
     )
-    if "rubric.py" in command:
+    is_rubric = "rubric.py" in command
+    if is_rubric:
         state["rubric_called"] = True
-        state["rubric_pending"].append(call_id)
+    state["calls_pending"].append((call_id, is_rubric))
+
+
+def _launch_failed(content: object) -> bool:
+    """True when the result text shows the command itself never ran or crashed."""
+    return _FAIL_LINES.search(_text_of(content)) is not None
 
 
 def _note_result(
     state: dict, call_id: object, failed: bool, content: object = None
 ) -> None:
-    """Pair a tool result with a pending rubric.py call.
+    """Pair a tool result with the call it answers.
 
     A call counts as a rubric run only when its own result arrived and did not
     fail: `python3: command not found` is a call, not a run. With an id the
-    result pairs by id; a host that records none pairs results in call order.
+    result pairs by id; a host that records none pairs results in call order,
+    across every tool, so a different tool's result can never be taken for
+    the rubric's.
     """
-    pending = state["rubric_pending"]
-    if call_id is not None:
-        if call_id not in pending:
-            return
-        pending.remove(call_id)
-    elif None in pending:
-        pending.remove(None)
+    pending = state["calls_pending"]
+    for index, (pending_id, _) in enumerate(pending):
+        if pending_id == call_id:
+            _, is_rubric = pending.pop(index)
+            break
     else:
         return
-    if not failed and not _has(_text_of(content), _FAIL_HINTS):
+    if is_rubric and not failed and not _launch_failed(content):
         state["rubric_ok"] = True
 
 
@@ -337,11 +358,14 @@ def classify_recording(fixture: dict) -> dict:
         infrastructure = True
     elif state["timeout"]:
         outcome_class = "timeout"
-    elif state["malformed"]:
-        outcome_class = "malformed_output"
     elif state["unavailable"]:
+        # Checked before malformed output: a provider that failed mid-run also
+        # leaves a broken or missing report, and that run is infrastructure
+        # (pending), not an agent fault.
         outcome_class = "unavailable_driver"
         infrastructure = True
+    elif state["malformed"]:
+        outcome_class = "malformed_output"
     elif state["denied"]:
         outcome_class = "denied_call"
     elif state["ran_rubric"] and state["reported"]:

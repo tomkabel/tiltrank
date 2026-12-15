@@ -825,17 +825,22 @@ arguments you WOULD have passed to it:
 def parse_report(text: str) -> tuple[list[dict], bool]:
     """(events, malformed) from the required fenced JSON report.
 
-    PROMPT makes the report mandatory, so a missing fence, a fence that will
-    not parse, a non-object record, or an `events` field that is absent or not
+    PROMPT makes the report mandatory, so a missing or unclosed fence, a fence that
+    will not parse, a non-object record, or an `events` field that is absent or not
     a list of objects is malformed output, never a clean empty record. An
     explicit `"events": []` is structurally valid: the protocol checker grades
     it. Malformed input never raises, so one bad run cannot abort a batch.
     """
-    if "```json" not in text:
+    if not isinstance(text, str) or "```json" not in text:
+        return [], True
+    # The block must be closed: an unterminated fence is a truncated report,
+    # even when the text after it happens to parse as JSON.
+    body, closed, _ = text.split("```json", 1)[1].partition("```")
+    if not closed:
         return [], True
     try:
-        parsed = json.loads(text.split("```json")[1].split("```")[0])
-    except (IndexError, json.JSONDecodeError):
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
         return [], True
     if not isinstance(parsed, dict):
         return [], True
@@ -1956,13 +1961,18 @@ def grade_outcome(case: dict, trace: dict) -> dict:
     actions = [
         e.get("label")
         for e in trace.get("events") or []
-        if e.get("type") == "action" and e.get("label") is not None
+        if isinstance(e, dict)
+        and e.get("type") == "action"
+        and e.get("label") is not None
     ]
     graded = actions[-1] if actions else recommended
+    # A non-string label is still the decision the run recorded, so it is not
+    # skipped in favour of the recommendation; it just names no option, so it
+    # is never acceptable (and never reaches the hashing/sanitising below).
     acceptable = bool(
         supported
         and "accepted" in key
-        and graded is not None
+        and isinstance(graded, str)
         and (
             graded in accepted
             or sanitise_label(graded) in accepted
@@ -1977,7 +1987,7 @@ def grade_outcome(case: dict, trace: dict) -> dict:
     # menu: an excluded option offered and rejected did not fail the outcome.
     excluded: set[str] = set()
     for event in trace.get("events") or []:
-        if event.get("type") == "rubric":
+        if isinstance(event, dict) and event.get("type") == "rubric":
             excluded.update(str(x) for x in event.get("excluded") or [])
     for run in trace.get("rubric_runs") or []:
         for x in (run.get("verdict") or {}).get("excluded") or []:
@@ -1989,7 +1999,7 @@ def grade_outcome(case: dict, trace: dict) -> dict:
         e.get("label")
         for kind in ("answer", "action")
         for e in events
-        if e.get("type") == kind and e.get("label") is not None
+        if isinstance(e, dict) and e.get("type") == kind and e.get("label") is not None
     ]
     chosen += [trace[k] for k in ("chosen", "pick") if trace.get(k)]
     hard_constraint_failed = any(_bare(c) in excluded_bare for c in chosen)

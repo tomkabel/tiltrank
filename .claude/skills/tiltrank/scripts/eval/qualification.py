@@ -524,14 +524,19 @@ def paired_mcnemar_sample_size(
     normal = NormalDist()
     z_alpha = normal.inv_cdf(1 - alpha / 2)
     z_power = normal.inv_cdf(power)
-    pd = p10 + p01
-    variance_gap = pd - (p10 - p01) ** 2
-    if math.isclose(variance_gap, 0.0, abs_tol=1e-12):
-        # Every pair is discordant in one direction (p10 = 1 or p01 = 1), so
-        # the alternative has no variance and power is 1 at any N. The normal
-        # approximation then understates N; the exact McNemar test needs the
-        # smallest N whose one-sided-run p-value 2 * 0.5**N reaches alpha.
+    if (p10, p01) in ((1, 0), (0, 1)):
+        # Every pair is discordant in one direction, so the alternative has no
+        # variance and power is 1 at any N. The normal approximation then
+        # understates N; the exact McNemar test needs the smallest N whose
+        # one-sided-run p-value 2 * 0.5**N reaches alpha. These are the only
+        # valid inputs with zero variance (p10 + p01 - (p10 - p01)**2 >=
+        # pd * (1 - pd), zero only at pd = 0, rejected above, or at these two
+        # points), so they are matched exactly, never by a tolerance: a rare
+        # but nonzero rate such as (1e-13, 0) takes the regular formula.
         return math.ceil(math.log2(2 / alpha))
+    pd = p10 + p01
+    # Clamp float round-off only; mathematically the gap is positive here.
+    variance_gap = max(0.0, pd - (p10 - p01) ** 2)
     numerator = z_alpha * math.sqrt(pd) + z_power * math.sqrt(variance_gap)
     return math.ceil((numerator / (p10 - p01)) ** 2)
 

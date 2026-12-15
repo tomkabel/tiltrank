@@ -44,8 +44,20 @@ const OTHER_SENTINEL = "Other (write your own answer)";
 const CONTROL_RE =
 	/[\u0000-\u001f\u007f-\u009f\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g;
 
+/** Sanitised like a label, but never truncated: for comparing typed text. */
+function normaliseText(raw: string): string {
+	return raw.normalize("NFC").replace(CONTROL_RE, " ").replace(/\s+/g, " ").trim();
+}
+
+function stripMarker(text: string): string {
+	let label = text;
+	if (label.startsWith(RECOMMENDED)) label = label.slice(RECOMMENDED.length);
+	if (label.endsWith(RECOMMENDED)) label = label.slice(0, -RECOMMENDED.length);
+	return label.trim();
+}
+
 export function sanitiseLabel(raw: string): string {
-	const text = raw.normalize("NFC").replace(CONTROL_RE, " ").replace(/\s+/g, " ").trim();
+	const text = normaliseText(raw);
 	// Code points, as Python counts them: .length and .slice split surrogate pairs.
 	const chars = Array.from(text);
 	if (chars.length <= MAX_LABEL_LEN) return text;
@@ -54,10 +66,17 @@ export function sanitiseLabel(raw: string): string {
 
 /** The label as scored: sanitised, and without a marker the agent already added. */
 function bareLabel(raw: string): string {
-	let label = sanitiseLabel(raw);
-	if (label.startsWith(RECOMMENDED)) label = label.slice(RECOMMENDED.length);
-	if (label.endsWith(RECOMMENDED)) label = label.slice(0, -RECOMMENDED.length);
-	return label.trim();
+	return stripMarker(sanitiseLabel(raw));
+}
+
+/**
+ * Typed or rendered text as it is compared: normalised and marker-free, but
+ * not truncated again. Each label and description is already cut to
+ * MAX_LABEL_LEN when the row is rendered; truncating the whole row (or a long
+ * typed answer) a second time made two different long rows compare equal.
+ */
+function comparable(raw: string): string {
+	return stripMarker(normaliseText(raw));
 }
 
 function reply(body: object, details: object = body) {
@@ -132,7 +151,9 @@ interface MultiSelectAnswer {
  * Otherwise the longest run of comma-joined tokens that equals exactly one
  * option's label (or its rendered row text) selects it, so `Fast, cheap`
  * typed out still selects the one option it names. Text matching several
- * rows is reported as ambiguous instead of resolving to the first.
+ * rows is reported as ambiguous instead of resolving to the first, and so is
+ * text whose label reading and rendered-row reading name different options.
+ * The Other row has no meaning in a multi-select answer and selects nothing.
  */
 function parseMultiSelect(
 	answer: string,
@@ -141,7 +162,7 @@ function parseMultiSelect(
 ): MultiSelectAnswer {
 	const parts = answer.split(",");
 	const labels = question.options.map((o) => bareLabel(o.label));
-	const rowTexts = rows.map((r) => bareLabel(r.text));
+	const rowTexts = rows.map((r) => comparable(r.text));
 	const selected: number[] = [];
 	const other: string[] = [];
 	const ambiguous: string[] = [];
@@ -150,14 +171,17 @@ function parseMultiSelect(
 	};
 	const matches = (text: string): number[] => {
 		const byLabel = labels.flatMap((l, i) => (l === text ? [i] : []));
-		if (byLabel.length > 0) return byLabel;
-		return rows.flatMap((r, n) =>
+		const byRow = rows.flatMap((r, n) =>
 			rowTexts[n] === text && r.index !== null ? [r.index] : [],
 		);
+		// Both readings agree (or only one applies): that is the answer. When
+		// the label names one option and the rendered row another, the text
+		// is ambiguous and the user is asked for the row number.
+		return [...new Set([...byLabel, ...byRow])];
 	};
 	let i = 0;
 	while (i < parts.length) {
-		const token = bareLabel(parts[i]);
+		const token = comparable(parts[i]);
 		if (token === "") {
 			i++;
 			continue;
@@ -165,24 +189,28 @@ function parseMultiSelect(
 		if (/^\d+$/.test(token)) {
 			const n = Number(token);
 			if (n >= 1 && n <= rows.length) {
-				select(rows[n - 1].index as number);
+				const index = rows[n - 1].index;
+				if (index !== null) select(index);
 				i++;
 				continue;
 			}
 		}
 		let consumed = 0;
 		for (let j = parts.length; j > i; j--) {
-			const text = bareLabel(parts.slice(i, j).join(","));
+			const text = comparable(parts.slice(i, j).join(","));
 			const hit = matches(text);
 			if (hit.length === 1) select(hit[0]);
 			else if (hit.length > 1) {
-				if (!ambiguous.includes(text)) ambiguous.push(text);
+				const shown = sanitiseLabel(text);
+				if (!ambiguous.includes(shown)) ambiguous.push(shown);
 			} else continue;
 			consumed = j - i;
 			break;
 		}
 		if (consumed === 0) {
-			if (!other.includes(token)) other.push(token);
+			// Returned text is cut to the label limit like any other label.
+			const shown = bareLabel(parts[i]);
+			if (!other.includes(shown)) other.push(shown);
 			consumed = 1;
 		}
 		i += consumed;

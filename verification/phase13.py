@@ -272,8 +272,16 @@ def t_13bc_adapter_docs_and_capabilities() -> None:
         "not require mcp",
         "tested",
         "unverified",
+        # 2026-07-28 elicitation is a multi round-trip result, not a
+        # server-to-client request, and capabilities travel per request.
+        "input_required",
+        "inputresponses",
+        "clientcapabilities",
+        "sep-2640 is the skills extension",
     ):
         assert term in porting, term
+    assert "two\nelicitation seps" not in porting and "two elicitation seps" not in porting
+    assert "elicitation request, server to client" not in porting
 
 
 # --------------------------------------------------------------------------- #
@@ -461,6 +469,27 @@ def t_13d_installer_actions_and_skip_credit() -> None:
     assert fake_opt["qualified"] is False and fake_opt["credit"] is False
 
 
+def t_13e_evidence_digests_bind_the_verifiers() -> None:
+    """docs/phase13-evidence.md claims a run of specific verifier files.
+
+    The recorded SHA-256 of each verifier must be the file as it stands, so a
+    reader running the page's command checks the claim against the verifier
+    that produced it. Editing a verifier without re-running it and updating the
+    table fails here.
+    """
+    import hashlib
+    import re
+
+    doc = (ROOT / "docs/phase13-evidence.md").read_text(encoding="utf-8")
+    rows = dict(re.findall(r"^\| `(verification/[^`]+)` \| `([0-9a-f]{64})` \|$", doc, re.M))
+    assert set(rows) == {"verification/phase13.py", "verification/phase13_pi.mjs"}, rows
+    for rel, recorded in rows.items():
+        # Windows checkouts may convert to CRLF; the digest is of the LF file.
+        data = (ROOT / rel).read_bytes().replace(b"\r\n", b"\n")
+        actual = hashlib.sha256(data).hexdigest()
+        assert actual == recorded, f"{rel}: evidence records {recorded}, file is {actual}"
+
+
 def run() -> int:
     checks = [
         ("13a decision states/rejections", t_13a_decision_states_and_rejections),
@@ -470,6 +499,7 @@ def run() -> int:
         ("13d installer pins/runtime split", t_13d_installer_pins_and_runtime_separation),
         ("13d disposable profile diagnostics", t_13d_disposable_profile_diagnostics),
         ("13d installer actions/skip credit", t_13d_installer_actions_and_skip_credit),
+        ("13e evidence digests bind the verifiers", t_13e_evidence_digests_bind_the_verifiers),
     ]
     for name, fn in checks:
         check(name, fn)

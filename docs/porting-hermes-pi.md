@@ -549,15 +549,23 @@ tested 2026-12-01. A row not marked tested is **unverified** and is labelled so.
 |---|---|---|---|---|
 | native ask tool: recommended-first menu, `Other` row, free text | `AskUserQuestion` | `clarify` | the `tiltrank` extension tool, AskUserQuestion-shaped | tested on all three (mapping table above) |
 | headless ask observable by the eval | not observed | not observed | not observed | tested as a ceiling: ground truth is `$TILTRANK_LOG` |
-| MCP elicitation request, server to client | UNVERIFIED | UNVERIFIED | UNVERIFIED | no run has observed it |
-| elicitation result handling: `accept`, `decline`, `cancel` | UNVERIFIED | UNVERIFIED | UNVERIFIED | no run has observed it |
+| MCP elicitation via `input_required` (2026-07-28, SEP-2322): the server returns an `InputRequiredResult` carrying an `elicitation/create` input request, and the client retries the original request with `inputResponses` | UNVERIFIED | UNVERIFIED | UNVERIFIED | no run has observed it |
+| elicitation result handling: `accept`, `decline`, `cancel` (returned in `inputResponses` on the retry) | UNVERIFIED | UNVERIFIED | UNVERIFIED | no run has observed it |
 | fallback when elicitation is unavailable | native ask | native ask | native ask | the only path actually exercised |
 
-The elicitation rows name the 2026-07-28 MCP specification revision and its two
-elicitation SEPs, SEP-2640 and SEP-2322. A harness is *eligible* for that
-optional path only when its MCP client advertises the elicitation capability at
-that revision; this repo has tested no harness against it, so those cells are
-UNVERIFIED rather than assumed. `accept`, `decline` and `cancel` are three
+The elicitation rows follow the 2026-07-28 MCP specification revision. Its
+elicitation change is SEP-2322, Multi Round-Trip Requests: the server no longer
+sends a separate server-to-client `elicitation/create` request. It returns an
+`input_required` result whose `inputRequests` carry the elicitation, and the
+client retries the original request with the user's answer in `inputResponses`.
+(SEP-2640 is the Skills extension, not an elicitation proposal.) The same
+revision drops the `initialize` handshake (SEP-2575): every request carries the
+client's capabilities in `_meta` (`io.modelcontextprotocol/clientCapabilities`),
+and a server must not put an `elicitation/create` into `inputRequests` unless
+that request declared `elicitation`. A harness is therefore *eligible* per
+request, not per session: the path is open only on a request whose declared
+capabilities include `elicitation`. This repo has tested no harness against it,
+so those cells are UNVERIFIED rather than assumed. `accept`, `decline` and `cancel` are three
 distinct outcomes and are never collapsed into "no answer": a declined or
 cancelled ask is an abstention and is logged as `pick: null`, exactly like a
 timeout.

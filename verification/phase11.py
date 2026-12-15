@@ -385,6 +385,11 @@ def t_11b_live_pipeline_records_attempts() -> None:
                 (fence.format('{"events": [1, 2]}'), True),
                 (fence.format("[]"), True),
                 (fence.format('{"events": []}'), False),
+                # An unclosed fence is a truncated report even when the rest
+                # of the text parses as JSON on its own.
+                ('```json\n{"events": []}', True),
+                ('```json\n{"events": []}\n', True),
+                ('```json\n{"events": []}\n``', True),
             ):
                 events, malformed_flag = ct.parse_report(text)
                 assert malformed_flag is bad, (text, malformed_flag)
@@ -720,6 +725,154 @@ def t_11d_non_object_report_is_malformed() -> None:
             assert result["activation"] is False
 
 
+def t_11d_idless_results_pair_in_call_order() -> None:
+    """An id-less result answers the oldest id-less call of any tool.
+
+    Hermes records no call ids. A successful result for a different tool that
+    ran before the rubric must not stand in for the rubric's own failed result.
+    """
+    ae = _adapters()
+    rubric_cmd = "python3 .claude/skills/tiltrank/scripts/rubric.py --json"
+    base = [
+        {"type": "tool_use", "name": "read_file", "input": {"path": "notes.md"}},
+        {"type": "tool_use", "name": "terminal", "input": {"command": rubric_cmd}},
+        {"type": "tool_result", "name": "read_file", "ok": True, "content": "notes"},
+        {"type": "tool_result", "name": "terminal", "ok": False,
+         "error": "exit 127", "content": "python3: command not found"},
+        {"type": "result", "text": '```json\n{"events": []}\n```'},
+    ]
+    state = ae.normalize_stream("hermes", base)
+    assert state["rubric_called"] is True and state["ran_rubric"] is False, state
+    result = ae.classify_recording({"driver": "hermes", "case": "success", "events": base})
+    assert result["outcome_class"] == "missing_activation", result
+    # The same order with the rubric's own result succeeding is a run.
+    good = json.loads(json.dumps(base))
+    good[3] = {"type": "tool_result", "name": "terminal", "ok": True, "content": "{}"}
+    assert ae.normalize_stream("hermes", good)["ran_rubric"] is True
+    # A non-rubric result alone never establishes a rubric run.
+    only_other = [e for i, e in enumerate(good) if i != 3]
+    assert ae.normalize_stream("hermes", only_other)["ran_rubric"] is False
+    # With ids, results pair by id whatever order they arrive in (pi).
+    pi = [
+        {"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash",
+         "args": {"command": rubric_cmd}},
+        {"type": "tool_execution_start", "toolCallId": "c2", "toolName": "read",
+         "args": {"path": "x"}},
+        {"type": "tool_execution_end", "toolCallId": "c2", "isError": False, "result": "x"},
+        {"type": "tool_execution_end", "toolCallId": "c1", "isError": True,
+         "result": "boom"},
+    ]
+    assert ae.normalize_stream("pi", pi)["ran_rubric"] is False
+
+
+def t_11d_label_text_is_not_a_launch_failure() -> None:
+    """Successful rubric output echoes candidate labels; only a shell or
+    interpreter failure line marks the call as failed."""
+    ae = _adapters()
+    echoed = (
+        "1. Traceback (most recent call last) viewer\n"
+        "2. No such file or directory handling\n"
+        "3. Retry when command not found\n"
+        '{"labels": ["python3: command not found"]}'
+    )
+    for driver in ae.DRIVERS:
+        fixture = next(
+            f for f in ae.load_fixtures() if f["driver"] == driver and f["case"] == "success"
+        )
+        events = json.loads(json.dumps(fixture["events"]))
+        for event in events:
+            if driver == "claude" and event["type"] == "user":
+                for block in event["message"]["content"]:
+                    if block.get("type") == "tool_result":
+                        block["content"] = echoed
+            elif driver == "hermes" and event["type"] == "tool_result":
+                event["content"] = echoed
+            elif driver == "pi" and event["type"] == "tool_execution_end":
+                event["result"] = echoed
+        result = ae.classify_recording({**fixture, "events": events})
+        assert result["outcome_class"] == "evaluated_clean", (driver, result)
+    # Real launch failures, flagless, in the shapes shells print them.
+    for text in (
+        "python3: command not found",
+        "bash: line 1: python3: command not found",
+        "zsh: command not found: python3",
+        "sh: 1: python3: not found",
+        "python3: can't open file '/x/rubric.py': [Errno 2] No such file or directory",
+        "Traceback (most recent call last):\n  File \"rubric.py\", line 1",
+        "Exit code 2\nusage: rubric.py",
+    ):
+        assert ae._launch_failed(text), text
+    for text in ("ok", "No such file or directory handling", "[redacted rubric output]"):
+        assert not ae._launch_failed(text), text
+
+
+def t_11d_unavailable_wins_over_malformed() -> None:
+    """A provider failure that also truncates the report stays infrastructure."""
+    ae = _adapters()
+    import check_trace as ct
+
+    for driver in ae.DRIVERS:
+        fixture = next(
+            f for f in ae.load_fixtures() if f["driver"] == driver and f["case"] == "success"
+        )
+        events = json.loads(json.dumps(fixture["events"]))
+        broken = "```json\n{\"events\": ["
+        for event in events:
+            if driver == "claude" and event["type"] == "result":
+                event.update(
+                    is_error=True,
+                    subtype="error_during_execution",
+                    result=f"{broken}\nAPI Error: 401 authentication_error",
+                )
+            elif driver == "hermes" and event["type"] == "result":
+                event["text"] = broken
+            elif driver == "pi" and event["type"] == "message_end":
+                for block in event["message"]["content"]:
+                    if "```json" in block.get("text", ""):
+                        block["text"] = broken
+                        event["message"]["stopReason"] = "error"
+                        event["message"]["errorMessage"] = "401 Unauthorized"
+        if driver == "hermes":
+            events.append({"type": "error", "error": "authentication failed: no credentials"})
+        state = ae.normalize_stream(driver, events)
+        assert state["malformed"] and state["unavailable"], (driver, state)
+        result = ae.classify_recording({**fixture, "events": events})
+        assert result["outcome_class"] == "unavailable_driver", (driver, result)
+        assert result["infrastructure"] is True
+        assert result["pending_live_qualification"] is True
+        graded = ct.grade_attempts(
+            [dict(result["attempt"], run_id=f"{driver}.u.{i}") for i in range(40)]
+        )
+        assert graded["pending_live_qualification"] is True, (driver, graded)
+        assert graded["counts"]["malformed_output"] == 0
+        assert graded["infrastructure"] is True
+    # Malformed output on its own is still the agent's fault.
+    fixture = next(
+        f for f in ae.load_fixtures() if f["driver"] == "hermes" and f["case"] == "success"
+    )
+    events = json.loads(json.dumps(fixture["events"]))
+    events[-1]["text"] = "```json\n{\"events\": ["
+    assert ae.classify_recording({**fixture, "events": events})["outcome_class"] == (
+        "malformed_output"
+    )
+
+
+def t_11d_non_string_action_label_is_unacceptable() -> None:
+    import check_trace as ct
+
+    base = _trace_base()
+    case = {"id": "x", "key": {"accepted": ["Redis"]}}
+    for label in (["Redis"], {"label": "Redis"}, 7, 1.5, True):
+        trace = json.loads(json.dumps(base))
+        trace["events"].append({"type": "action", "label": label})
+        g = ct.grade_outcome(case, trace)
+        assert g["acceptable"] is False and g["outcome_pass"] is False, (label, g)
+    # A valid string action still overrides the recommendation.
+    trace = json.loads(json.dumps(base))
+    trace["events"].append({"type": "action", "label": "Redis"})
+    assert ct.grade_outcome(case, trace)["acceptable"] is True
+
+
 def t_11d_outcome_controls_disagree() -> None:
     import check_trace as ct
 
@@ -846,6 +999,10 @@ def run() -> int:
         ("11d stream classification ignores case label", t_11d_stream_classification_ignores_case_label),
         ("11d failed rubric call is not activation", t_11d_failed_rubric_call_is_not_activation),
         ("11d non-object report is malformed", t_11d_non_object_report_is_malformed),
+        ("11d id-less results pair in call order", t_11d_idless_results_pair_in_call_order),
+        ("11d label text is not a launch failure", t_11d_label_text_is_not_a_launch_failure),
+        ("11d unavailable wins over malformed", t_11d_unavailable_wins_over_malformed),
+        ("11d non-string action label unacceptable", t_11d_non_string_action_label_is_unacceptable),
         ("11d provider outage not substituted", t_11d_provider_outage_never_substituted),
         ("11d outcome controls disagree", t_11d_outcome_controls_disagree),
         ("11d outcome fields + unsupported", t_11d_outcome_fields_and_unsupported),

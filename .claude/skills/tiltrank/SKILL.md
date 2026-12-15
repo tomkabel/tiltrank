@@ -438,8 +438,8 @@ JSON
   levels, verdict, pick and divergence; run from the artifact's folder with a
   path inside the working dir (or `$TILTRANK_LOG_BASE`), ending `.log`, not a symlink — convenience record, not tamper-evident; do not hand-edit.
 - **When the host supplies them, pass the optional ids.** Re-run with `pick_id`,
-  `choices_offered` and `menu_revision` so the record binds the pick to the
-  offered menu/revision; an id resolves only against that payload, never the recommendation. Labels that differ only in case or width (`Alpha`, `Ａｌｐｈａ`) are distinct options: a pick matching both is rejected until you send its `pick_id`.
+  `choices_offered` and `menu_revision` so the record keeps the pick with the
+  offered menu/revision (the host broker, not the log, enforces revisions); an id resolves only against that payload, never the recommendation. Labels that differ only in case or width (`Alpha`, `Ａｌｐｈａ`) are distinct options: a pick matching both is rejected until you send its `pick_id`. Supplied ids must be unique; a `pick_id` sent with another option's label is a mismatch, so resend the pair the user chose rather than re-scoring.
 - **A rejected override is its own row, not a pick.** Excluded or never-offered
   options (label or opaque id) are attempted overrides; log them with
   `rubric.append_override_attempt` as `override_attempt` rows (`pick: null`), never decisions.

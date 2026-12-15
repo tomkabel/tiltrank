@@ -21,7 +21,6 @@ hard fact stays ``unknown``; conflicting support can never be verified.
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import re
 
@@ -227,19 +226,25 @@ def validated_hard_facts(results: list[dict]) -> dict[str, object]:
 
 
 def _same_fact(left: object, right: object) -> bool:
-    """Equal value *and* type: 1, 1.0 and True are three different facts."""
-    try:
-        return _fact_key(left) == _fact_key(right)
-    except (TypeError, ValueError):
+    """Same type first, then same value: 1, 1.0 and True are three different
+    facts, while -0.0 and 0.0 (equal floats) agree. Containers compare
+    element-wise under the same rule.
+    """
+    if type(left) is not type(right):
         return False
-
-
-def _fact_key(value: object) -> str:
-    def tag(v: object) -> object:
-        if isinstance(v, dict):
-            return {"dict": {str(k): tag(x) for k, x in v.items()}}
-        if isinstance(v, (list, tuple)):
-            return {"list": [tag(x) for x in v]}
-        return {type(v).__name__: v}
-
-    return json.dumps(tag(value), sort_keys=True, allow_nan=True)
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(  # type: ignore[union-attr]
+            _same_fact(left[k], right[k])  # type: ignore[index]
+            for k in left
+        )
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(  # type: ignore[arg-type]
+            _same_fact(a, b)
+            for a, b in zip(left, right)  # type: ignore[call-overload]
+        )
+    if isinstance(left, float):
+        return left == right or (math.isnan(left) and math.isnan(right))  # type: ignore[arg-type]
+    try:
+        return bool(left == right)
+    except Exception:  # noqa: BLE001 - an uncomparable value is no agreement
+        return False

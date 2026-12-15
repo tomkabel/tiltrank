@@ -37,11 +37,39 @@ def mutate(copy: Path, rel: str, old: str, new: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8")
 
 
-def run_verifier(copy: Path, cmd: list[str], timeout: int = 240) -> int:
-    proc = subprocess.run(
+def run_verifier_proc(
+    copy: Path, cmd: list[str], timeout: int = 240
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
         cmd, cwd=copy, capture_output=True, text=True, timeout=timeout
     )
-    return proc.returncode
+
+
+def run_verifier(copy: Path, cmd: list[str], timeout: int = 240) -> int:
+    return run_verifier_proc(copy, cmd, timeout).returncode
+
+
+def baseline_failure(copy: Path, cmds: list[list[str]]) -> str | None:
+    """Run each distinct verifier on the unmodified copy first.
+
+    A verifier that already fails (an ImportError, a stale assertion) would
+    otherwise count every mutation aimed at it as caught. Returns a report of
+    the first baseline failure, or None when every verifier is green.
+    """
+    seen: set[tuple[str, ...]] = set()
+    for cmd in cmds:
+        key = tuple(cmd)
+        if key in seen:
+            continue
+        seen.add(key)
+        proc = run_verifier_proc(copy, cmd)
+        print(f"{'ok  ' if proc.returncode == 0 else 'FAIL'} baseline {' '.join(cmd[1:])} rc={proc.returncode}")
+        if proc.returncode != 0:
+            return (
+                f"baseline failed before any mutation: {' '.join(cmd)} rc={proc.returncode}\n"
+                f"--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}"
+            )
+    return None
 
 
 def restore(copy: Path, rels: list[str]) -> None:
@@ -64,8 +92,21 @@ def main() -> int:
                 [
                     (
                         ".claude/skills/tiltrank/scripts/eval/check_trace.py",
+                        "cond_verdict = \"PASS\" if hi <= break_gate else \"FAIL\"",
+                        "cond_verdict = \"PASS\" if hi < break_gate else \"FAIL\"",
+                    )
+                ],
+            ),
+            (
+                # A clean but small sample must still clear the Wilson bound.
+                "phase11-zero-break-bypass",
+                "verification/phase11.py",
+                [sys.executable, "verification/phase11.py"],
+                [
+                    (
+                        ".claude/skills/tiltrank/scripts/eval/check_trace.py",
+                        "cond_verdict = \"PASS\" if hi <= break_gate else \"FAIL\"",
                         "cond_verdict = \"PASS\" if broken == 0 or hi <= break_gate else \"FAIL\"",
-                        "cond_verdict = \"PASS\" if broken == 0 or hi < break_gate else \"FAIL\"",
                     )
                 ],
             ),
@@ -242,6 +283,13 @@ def main() -> int:
                 )
             ],
         )
+        # A nonzero exit counts as a caught mutation only if the same verifier
+        # passes on the unmodified copy.
+        broken = baseline_failure(copy, [cmd for _, _, cmd, _ in cases])
+        if broken:
+            print(broken, file=sys.stderr)
+            print("\nself-test aborted: fix the baseline verifier first")
+            return 2
         failures = 0
         for name, verifier, cmd, edits in cases:
             rels = sorted({rel for rel, _, _ in edits})

@@ -185,9 +185,46 @@ def _unquote(value: str) -> str:
 
 
 def _strip_comment(line: str) -> str:
-    """Drop a trailing ` # ...` comment; YAML needs whitespace before a comment."""
-    head, sep, _ = line.partition(" #")
-    return head if sep else line
+    """Drop a trailing ` # ...` comment, but never a `#` inside quotes.
+
+    YAML starts a comment only at a `#` preceded by whitespace (or at the start
+    of the line) and outside a quoted scalar, so `"/tmp/skills #1"` is a path,
+    not `"/tmp/skills` plus a comment. Single-quoted scalars escape `'` by
+    doubling it; double-quoted ones use backslash escapes.
+    """
+    quote = ""
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote == '"':
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                quote = ""
+        elif quote == "'":
+            if char == "'":
+                if line[index + 1 : index + 2] == "'":
+                    index += 2
+                    continue
+                quote = ""
+        elif char in "\"'" and (index == 0 or line[index - 1] in " \t[,"):
+            # Quotes open a scalar only at its start: `bob's` stays plain text.
+            quote = char
+        elif char == "#" and (index == 0 or line[index - 1] in " \t"):
+            return line[:index]
+        index += 1
+    return line
+
+
+def _expand_home(entry: str) -> str:
+    """Expand a leading `~` against the process home, as Hermes does.
+
+    Hermes resolves `~/.agents/skills` against the running user's home, not
+    the profile directory, so a literal `~` path would be checked relative to
+    the working directory and never found.
+    """
+    return str(pathlib.Path(entry).expanduser())
 
 
 def _hermes_external_dirs(profile_dir) -> list[str]:
@@ -224,7 +261,7 @@ def _hermes_external_dirs(profile_dir) -> list[str]:
             continue
         if in_external:
             if stripped.startswith("- "):
-                dirs.append(_unquote(stripped[2:]))
+                dirs.append(_expand_home(_unquote(stripped[2:])))
                 continue
             if indent <= 2:  # a sibling key ends the list
                 in_external = False
@@ -235,11 +272,65 @@ def _hermes_external_dirs(profile_dir) -> list[str]:
             if rest.startswith("[") and rest.endswith("]"):
                 for item in rest.strip("[]").split(","):
                     if item.strip():
-                        dirs.append(_unquote(item))
+                        dirs.append(_expand_home(_unquote(item)))
                 in_external = False
             else:
                 in_external = True
     return dirs
+
+
+PI_REMOTE_SOURCE_PREFIXES = ("npm:", "git:", "http://", "https://", "ssh://", "git@")
+PI_PACKAGE_NAME = "tiltrank"  # extensions/package.json "name"
+
+
+def _remote_package_name(source: str) -> str:
+    """The package or repository name an npm/git/URL source installs.
+
+    `npm:@scope/name@1.0` -> `name`; `git:host/owner/name@v1`,
+    `https://host/owner/name.git` and `git@host:owner/name` -> `name`.
+    """
+    rest = source.split(":", 1)[1] if source.startswith(("npm:", "git:")) else source
+    rest = rest.split("#", 1)[0].rstrip("/")
+    last = rest.replace(":", "/").rsplit("/", 1)[-1]
+    if source.startswith("npm:") and not last.startswith("@"):
+        last = last.split("@", 1)[0]
+    elif "@" in last:
+        last = last.split("@", 1)[0]
+    return last.removesuffix(".git").lower()
+
+
+def _is_tiltrank_dir(path: pathlib.Path) -> bool:
+    """A local source that really is this extension, not just any package."""
+    if path.is_file():
+        return path.name == "tiltrank.ts"
+    manifest = path / "package.json"
+    try:
+        name = json.loads(manifest.read_text(encoding="utf-8")).get("name")
+    except (OSError, ValueError, AttributeError):
+        name = None
+    return name == PI_PACKAGE_NAME or (path / "tiltrank.ts").is_file()
+
+
+def _pi_package_source(entry) -> str | None:
+    """The `source` of one packages[] entry: a string, or the object form's `source`."""
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict) and isinstance(entry.get("source"), str):
+        return entry["source"]
+    return None
+
+
+def _pi_local_path(source: str, settings: pathlib.Path) -> pathlib.Path | None:
+    """The filesystem path a local source names, or None for npm/git/URL sources.
+
+    pi resolves a relative local path from the settings file that holds it,
+    not from the working directory, and installs npm and git sources into its
+    own directories, so those have no path here to check.
+    """
+    if source.startswith(PI_REMOTE_SOURCE_PREFIXES):
+        return None
+    path = pathlib.Path(source).expanduser()
+    return path if path.is_absolute() else settings.parent / path
 
 
 def _pi_packages(profile_dir) -> tuple[pathlib.Path, list[str]]:
@@ -253,7 +344,8 @@ def _pi_packages(profile_dir) -> tuple[pathlib.Path, list[str]]:
     packages = raw.get("packages") if isinstance(raw, dict) else None
     if not isinstance(packages, list):
         return settings, []
-    return settings, [str(p) for p in packages]
+    sources = (_pi_package_source(p) for p in packages)
+    return settings, [s for s in sources if s]
 
 
 def _issue(code: str, path, recovery: str, **extra) -> dict:
@@ -382,7 +474,21 @@ def _diagnose_hermes(profile: pathlib.Path, checkout_skill: pathlib.Path) -> lis
 def _diagnose_pi(profile: pathlib.Path, checkout_skill: pathlib.Path) -> list[dict]:
     issues: list[dict] = []
     settings, packages = _pi_packages(profile)
-    present = [p for p in packages if pathlib.Path(p).exists()]
+    local = [(p, _pi_local_path(p, settings)) for p in packages]
+    # Presence means *this* extension, not any package: an unrelated extension
+    # that exists must not hide a missing tiltrank. npm and git sources live in
+    # pi's own directories, so they are identified by the package name they
+    # install; a local source by its package.json (or tiltrank.ts) on disk.
+    present = [
+        p
+        for p, path in local
+        if (
+            _remote_package_name(p) == PI_PACKAGE_NAME
+            if path is None
+            else _is_tiltrank_dir(path)
+        )
+    ]
+    missing = [str(path) for _, path in local if path is not None and not path.exists()]
     if not packages:
         issues.append(
             _issue(
@@ -393,13 +499,22 @@ def _diagnose_pi(profile: pathlib.Path, checkout_skill: pathlib.Path) -> list[di
                 "registry command).",
             )
         )
+    elif not present and missing:
+        issues.append(
+            _issue(
+                "missing_extension",
+                missing[0],
+                "This packages[] entry does not exist. From a clone of this repo run "
+                "`pi install ./extensions`, which rewrites the entry; then restart pi.",
+            )
+        )
     elif not present:
         issues.append(
             _issue(
                 "missing_extension",
-                packages[0],
-                "This packages[] entry does not exist. From a clone of this repo run "
-                "`pi install ./extensions`, which rewrites the entry; then restart pi.",
+                settings,
+                "packages[] lists other extensions but not tiltrank. From a clone "
+                "of this repo run `pi install ./extensions`; then restart pi.",
             )
         )
 
@@ -828,6 +943,157 @@ def test_diagnose_profile_covers_every_documented_code() -> None:
             pass
         else:
             raise AssertionError(f"{fn.__name__} accepted an unknown harness")
+
+
+def test_pi_packages_read_every_documented_source_form() -> None:
+    """pi resolves a relative path from settings.json and reads `source` from
+    an object entry; npm and git sources are not filesystem paths."""
+
+    def pi_codes(home):
+        return [
+            i["code"]
+            for i in diagnose_profile(home, "pi")
+            if i["code"] == "missing_extension"
+        ]
+
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as cwd:
+        home = pathlib.Path(tmp)
+        settings = home / PI_AGENT_DIR / "settings.json"
+        settings.parent.mkdir(parents=True)
+        ext = home / "repo/extensions"
+        ext.mkdir(parents=True)
+        # The extension is identified by its manifest, not by "some path exists".
+        (ext / "package.json").write_text(json.dumps({"name": "tiltrank"}), "utf-8")
+        # `../../repo/extensions` from ~/.pi/agent/settings.json is ~/repo/extensions.
+        relative = os.path.relpath(ext, settings.parent)
+        old = os.getcwd()
+        os.chdir(cwd)  # a cwd where the relative path would not resolve
+        try:
+            for entry in (relative, {"source": relative}, {"source": str(ext)}):
+                settings.write_text(json.dumps({"packages": [entry]}), "utf-8")
+                assert pi_codes(home) == [], entry
+            # The same relative entry with the directory gone is missing, and
+            # the issue names the resolved path, not the raw string.
+            shutil.rmtree(ext)
+            settings.write_text(json.dumps({"packages": [relative]}), "utf-8")
+            issues = [
+                i
+                for i in diagnose_profile(home, "pi")
+                if i["code"] == "missing_extension"
+            ]
+            assert len(issues) == 1, issues
+            assert pathlib.Path(issues[0]["path"]) == settings.parent / relative
+            # npm and git sources are installed by pi itself: never stat'ed,
+            # identified by the package they install.
+            for remote in (
+                "npm:tiltrank@0.4.0",
+                "npm:@example/tiltrank",
+                "git:github.com/example/tiltrank@v1",
+                {"source": "https://github.com/example/tiltrank.git"},
+                "git@github.com:example/tiltrank",
+            ):
+                settings.write_text(json.dumps({"packages": [remote]}), "utf-8")
+                assert pi_codes(home) == [], remote
+            # An unrelated package, remote or existing on disk, does not stand
+            # in for tiltrank: missing_extension still fires.
+            other = home / "other-ext"
+            other.mkdir()
+            (other / "package.json").write_text(
+                json.dumps({"name": "pi-tools"}), "utf-8"
+            )
+            for unrelated in (
+                ["npm:@example/pi-tools@1.0.0"],
+                ["git:github.com/example/pi-tools@v1"],
+                [str(other)],
+                [str(other), "npm:pi-tools"],
+            ):
+                settings.write_text(json.dumps({"packages": unrelated}), "utf-8")
+                issues = [
+                    i
+                    for i in diagnose_profile(home, "pi")
+                    if i["code"] == "missing_extension"
+                ]
+                assert len(issues) == 1, unrelated
+                assert issues[0]["path"] == str(settings), issues
+            # ... and an unrelated existing path does not hide a missing tiltrank one.
+            settings.write_text(
+                json.dumps({"packages": [str(other), relative]}), "utf-8"
+            )
+            issues = [
+                i
+                for i in diagnose_profile(home, "pi")
+                if i["code"] == "missing_extension"
+            ]
+            assert len(issues) == 1, issues
+            assert pathlib.Path(issues[0]["path"]) == settings.parent / relative
+            # An object entry without a usable source names nothing.
+            settings.write_text(
+                json.dumps({"packages": [{"autoload": False}]}), "utf-8"
+            )
+            assert pi_codes(home) == ["missing_extension"]
+        finally:
+            os.chdir(old)
+
+
+def test_hermes_comment_marker_inside_quotes_is_part_of_the_path() -> None:
+    """`"/tmp/skills #1"` is a path; only an unquoted ` #` starts a comment."""
+    assert (
+        _strip_comment('    - "/tmp/skills #1"  # note') == '    - "/tmp/skills #1"  '
+    )
+    assert _strip_comment("    - '/tmp/it''s #1' # c") == "    - '/tmp/it''s #1' "
+    assert _strip_comment(r'    - "a\" #b" # c') == r'    - "a\" #b" '
+    assert _strip_comment("    - /tmp/bob's # c") == "    - /tmp/bob's "
+    assert _strip_comment("    - /tmp/a#b") == "    - /tmp/a#b"
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        skills = home / "skills #1"
+        config = home / ".hermes/config.yaml"
+        config.parent.mkdir(parents=True)
+        for text in (
+            f'skills:\n  external_dirs:\n    - "{skills}"  # quoted\n',
+            f"skills:\n  external_dirs: ['{skills}'] # inline\n",
+        ):
+            config.write_text(text, "utf-8")
+            assert _hermes_external_dirs(home) == [str(skills)], text
+            # Consumer 1: the diagnosis names the real path, # and all.
+            issues = diagnose_profile(home, "hermes")
+            assert [i["code"] for i in issues] == ["missing_directory"], issues
+            assert issues[0]["path"] == str(skills)
+        _copy_skill(ROOT / ".claude/skills/tiltrank", skills / "tiltrank")
+        assert diagnose_profile(home, "hermes") == []
+        # Consumer 2: the loaded-skill lookup finds the same directory.
+        assert _loaded_skill_dir(home, "hermes") == skills / "tiltrank"
+
+
+def test_hermes_external_dirs_expand_home() -> None:
+    """Hermes expands `~` against the process home, so the diagnostic must too."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        skills = home / ".agents/skills"
+        config = home / ".hermes/config.yaml"
+        config.parent.mkdir(parents=True)
+        # expanduser reads HOME on POSIX and USERPROFILE on Windows.
+        saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
+        os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
+        try:
+            for text in (
+                "skills:\n  external_dirs:\n    - ~/.agents/skills\n",
+                'skills:\n  external_dirs: ["~/.agents/skills"]\n',
+            ):
+                config.write_text(text, "utf-8")
+                assert _hermes_external_dirs(home) == [str(skills)], text
+                # Not created yet: a missing directory, named by its real path.
+                issues = diagnose_profile(home, "hermes")
+                assert [i["code"] for i in issues] == ["missing_directory"], issues
+                assert issues[0]["path"] == str(skills)
+            _copy_skill(ROOT / ".claude/skills/tiltrank", skills / "tiltrank")
+            assert diagnose_profile(home, "hermes") == []
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 def test_apply_installer_action_is_scoped_and_idempotent() -> None:

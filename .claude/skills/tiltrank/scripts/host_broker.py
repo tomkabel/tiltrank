@@ -38,6 +38,7 @@ from pathlib import Path
 GENESIS = "genesis"
 _INTENT_EVENT = "pending_reconcile"
 _DONE_EVENT = "effect_done"
+_APPLIED_EVENT = "effect_applied"
 _PENDING_FIELDS = (
     "decision_id",
     "target",
@@ -104,6 +105,42 @@ def _state_digest(value: object) -> str | None:
 
 def _denied(reason: str) -> dict:
     return {"status": "denied", "receipt": None, "reason": reason}
+
+
+class StoreAppendError(Exception):
+    """An authority-store append failed.
+
+    ``committed`` is ``False`` when the failure provably happened before the
+    log was opened for writing, and ``None`` when the row may have been written.
+    """
+
+    def __init__(self, message: str, committed: bool | None):
+        super().__init__(message)
+        self.committed = committed
+
+
+class _Absent:
+    """An observed target with no value at all, distinct from a stored None."""
+
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:
+        return "ABSENT"
+
+
+ABSENT = _Absent()
+
+
+def _matches(observed: object, expected_digest: object) -> bool:
+    """True only when an observed value is exactly the authorized one."""
+    if observed is ABSENT:
+        return False
+    return _state_digest(observed) == expected_digest
 
 
 class AuthorityStore:
@@ -177,28 +214,49 @@ class AuthorityStore:
         return [line for line in text.split("\n") if line.strip()]
 
     def append(self, event: dict) -> dict:
-        """Append one authenticated row, preserving every existing byte."""
+        """Append one authenticated row, preserving every existing byte.
+
+        Failures raise ``StoreAppendError``. ``committed is False`` means the
+        failure happened before the log was opened for writing, so nothing was
+        written; ``committed is None`` means bytes may have reached the log or
+        the head anchor is stale, and the store's state must be re-established
+        with ``verify()`` before it is trusted again.
+        """
         if not isinstance(event, dict):
             raise ValueError(f"event must be an object, got {event!r}")
-        body = {k: v for k, v in event.items() if k not in ("payload_digest", "mac")}
-        lines = self._lines()
         try:
-            last = json.loads(lines[-1]) if lines else None
-        except json.JSONDecodeError:
-            last = None
-        seq = len(lines) + 1
-        prev = (
-            last.get("payload_digest", GENESIS) if isinstance(last, dict) else GENESIS
-        )
-        body["seq"] = seq
-        body["prev"] = prev
-        payload_digest = _sha256(_canonical(body))
-        record = dict(body)
-        record["payload_digest"] = payload_digest
-        record["mac"] = self._mac(payload_digest, prev)
-        with self.path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n")
-        self._write_head(record)
+            body = {
+                k: v for k, v in event.items() if k not in ("payload_digest", "mac")
+            }
+            lines = self._lines()
+            try:
+                last = json.loads(lines[-1]) if lines else None
+            except json.JSONDecodeError:
+                last = None
+            seq = len(lines) + 1
+            prev = (
+                last.get("payload_digest", GENESIS)
+                if isinstance(last, dict)
+                else GENESIS
+            )
+            body["seq"] = seq
+            body["prev"] = prev
+            payload_digest = _sha256(_canonical(body))
+            record = dict(body)
+            record["payload_digest"] = payload_digest
+            record["mac"] = self._mac(payload_digest, prev)
+            line = json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
+            handle = self.path.open("a", encoding="utf-8", newline="\n")
+        except Exception as exc:  # noqa: BLE001 - nothing was written yet
+            raise StoreAppendError(
+                f"append not started: {exc}", committed=False
+            ) from exc
+        try:
+            with handle:
+                handle.write(line)
+            self._write_head(record)
+        except Exception as exc:  # noqa: BLE001 - the row may be on disk
+            raise StoreAppendError(f"append uncertain: {exc}", committed=None) from exc
         return record
 
     def records(self) -> list[dict]:
@@ -304,10 +362,16 @@ class MockObserver:
         return False, None
 
     def observe(self, target: str) -> tuple[bool, object]:
-        """``(known, value)``. ``None`` is a legitimate known value here."""
+        """``(known, value)``.
+
+        ``None`` is a legitimate known value; a target that holds no value at
+        all is ``ABSENT``, so an absent key never verifies a ``set None``.
+        """
         if self.unknown:
             return False, None
-        return True, self.state.get(target)
+        if target not in self.state:
+            return True, ABSENT
+        return True, self.state[target]
 
     def apply(self, operation: str, arguments: dict, target: str) -> dict:
         # Support is intentionally tiny and reversible: the only operation the
@@ -379,38 +443,88 @@ class HostBroker:
         self.pending: dict[str, dict] = {}
         self.standing: dict[str, dict] = {}
         self.standing_used: set[str] = set()
+        self.store_ok = False
         self.recover()
 
-    def recover(self) -> dict:
-        """Rebuild consumed and pending effects from the authenticated store.
+    @staticmethod
+    def decision_key(decision_id: str) -> str:
+        """The reconcile handle of a confirmed decision's pending effect.
 
-        Every intent row consumed its grant, and an intent without a matching
-        done row is still pending. Rows that fail ``verify_record`` are ignored,
-        so a forged row can neither consume nor release authority. Decisions
-        themselves are not persisted: a host re-freezes them after a restart,
-        and ``confirm`` keeps denying any decision whose effect is pending.
+        Confirmed effects live under ``decision:<id>`` and standing effects
+        under ``standing:<token>``, so neither namespace can overwrite the
+        other, whatever a decision id looks like.
         """
+        return f"decision:{decision_id}"
+
+    def recover(self) -> dict:
+        """Re-establish authority from the store before any effect may run.
+
+        The whole log and its signed head must verify first. A store that does
+        not (a truncated tail, an edited row, an unauthenticated legacy row, an
+        append whose outcome is unknown) keeps ``confirm`` and both dispatch
+        paths denied as ``store-unverified`` until a later ``recover()``
+        verifies it. Advisory history belongs in its own log, never in the
+        authority store effects resume from.
+
+        From a verified store: every intent row consumed its grant; an intent
+        without an ``effect_done`` row is still pending; an ``effect_applied``
+        row is the evidence that the effect ran; and an authenticated receipt
+        without a done row means only the done marker is missing, so
+        ``reconcile`` appends that marker and never a second receipt.
+        Decisions themselves are not persisted: a host re-freezes them after a
+        restart, and ``confirm`` keeps denying any decision whose effect is
+        pending.
+        """
+        if not self.store.verify():
+            self.store_ok = False
+            return {"store_verified": False, "pending": sorted(self.pending)}
+        self.store_ok = True
         intents: dict[str, dict] = {}
+        applied: set[str] = set()
+        receipts: dict[str, dict] = {}
         done: set[str] = set()
         for row in self.store.records():
-            if row.get("kind") != "event" or not self.store.verify_record(row):
-                continue
             dedup_id = row.get("dedup_id")
             if not isinstance(dedup_id, str):
                 continue
-            if row.get("event") == _INTENT_EVENT:
-                intents[dedup_id] = row
-            elif row.get("event") == _DONE_EVENT:
-                done.add(dedup_id)
+            if row.get("kind") == "receipt":
+                receipts.setdefault(dedup_id, row)
+            elif row.get("kind") == "event":
+                event = row.get("event")
+                if event == _INTENT_EVENT:
+                    intents[dedup_id] = row
+                elif event == _APPLIED_EVENT:
+                    applied.add(dedup_id)
+                elif event == _DONE_EVENT:
+                    done.add(dedup_id)
         for dedup_id, row in intents.items():
-            if row.get("standing"):
-                self.standing_used.add(dedup_id)
-            else:
-                self.used.add(dedup_id)
+            (self.standing_used if row.get("standing") else self.used).add(dedup_id)
             key = row.get("pending_key")
-            if dedup_id not in done and isinstance(key, str):
-                self.pending[key] = {f: row.get(f) for f in _PENDING_FIELDS}
-        return {"pending": sorted(self.pending), "consumed": len(intents)}
+            if not isinstance(key, str):
+                continue
+            entry = self.pending.get(key)
+            if entry is not None and entry.get("dedup_id") != dedup_id:
+                continue
+            if dedup_id in done:
+                self.pending.pop(key, None)
+                continue
+            if entry is None:
+                entry = {f: row.get(f) for f in _PENDING_FIELDS}
+                entry["phase"] = "intent"
+                self.pending[key] = entry
+            if entry.get("phase") == "intent-uncertain":
+                # This process never applied it: the intent row is durable,
+                # the effect did not run.
+                entry["phase"] = "intent-durable"
+            if dedup_id in applied:
+                entry["phase"] = "applied"
+            if dedup_id in receipts:
+                entry["receipt"] = receipts[dedup_id]
+        return {
+            "store_verified": True,
+            "pending": sorted(self.pending),
+            "consumed": len(intents),
+        }
 
     # -- decision lifecycle ------------------------------------------------ #
 
@@ -493,7 +607,9 @@ class HostBroker:
             return {"grant": None, "denied": "never-offered"}
         if decision["cancelled"]:
             return {"grant": None, "denied": "cancelled"}
-        if decision_id in self.pending:
+        if not self.store_ok:
+            return {"grant": None, "denied": "store-unverified"}
+        if self.decision_key(decision_id) in self.pending:
             # An earlier effect has an unknown or unverified final state. No
             # new grant, whatever its expiry, until reconcile() closes it.
             return {"grant": None, "denied": "pending-reconcile"}
@@ -561,7 +677,10 @@ class HostBroker:
     def cancel(self, decision_id: str) -> dict:
         decision = self._require(decision_id)
         decision["cancelled"] = True
-        self.store.append(
+        # Cancelling stops further grants and dispatch for the decision. It
+        # does not close a pending effect: that intent stays pending (and is
+        # restored by recover()) until reconcile() resolves it.
+        self._append(
             {
                 "kind": "event",
                 "event": "cancelled",
@@ -604,6 +723,8 @@ class HostBroker:
         self, grant: object, operation: str, arguments: dict, target: str
     ) -> dict:
         """Apply a confirmed grant exactly once and verify the final state."""
+        if not self.store_ok:
+            return _denied("store-unverified")
         stored = self._authentic_grant(grant)
         if stored is None:
             return _denied("not-a-grant")
@@ -624,13 +745,14 @@ class HostBroker:
             return _denied("argument-mismatch")
         if argument_digest(arguments) != stored["argument_digest"]:
             return _denied("argument-mismatch")
-        if stored["decision_id"] in self.pending:
+        key = self.decision_key(stored["decision_id"])
+        if key in self.pending:
             # A second grant issued before the first effect went pending must
             # not become a blind retry.
             return _denied("pending-reconcile")
 
         return self._apply_and_verify(
-            key=stored["decision_id"],
+            key=key,
             pending={
                 "decision_id": stored["decision_id"],
                 "target": target,
@@ -644,42 +766,58 @@ class HostBroker:
             },
             arguments=arguments,
             consume=lambda: self.used.add(stored["dedup_id"]),
+            release=lambda: self.used.discard(stored["dedup_id"]),
         )
 
-    def reconcile(self, decision_id: str) -> dict:
-        """Re-observe a pending effect. No new effect is applied.
+    def reconcile(self, reconcile_key: str) -> dict:
+        """Resolve a pending effect without ever applying it again.
 
-        ``decision_id`` is the ``reconcile_key`` a pending dispatch returned:
-        the decision id for a confirmed grant, ``standing:<token>`` for a
-        standing grant.
+        ``reconcile_key`` is the handle a pending dispatch returned:
+        ``decision:<id>`` (see ``decision_key``) for a confirmed grant,
+        ``standing:<token>`` for a standing grant. Outcomes:
+
+        * ``verified`` — the effect is attested (the broker's own apply
+          returned, in this process or recorded by an ``effect_applied`` row)
+          and the observer reads exactly the authorized state: one receipt.
+          An authenticated receipt already in the store is reused, so a
+          restart between receipt and done marker never writes a second one.
+        * ``observed`` — the authorized state holds, but nothing proves this
+          broker's effect produced it (a crash between intent and apply, or
+          another writer). The intent closes without a receipt.
+        * ``not_applied`` — the intent append's outcome was uncertain, so the
+          effect never ran; the intent closes once the store verifies again.
+        * ``pending_reconcile`` — still unknown, a mismatch, or the store
+          cannot be trusted yet. Nothing is written.
         """
-        pending = self.pending.get(decision_id)
+        if reconcile_key in self.pending and not self.store_ok:
+            self.recover()
+        pending = self.pending.get(reconcile_key)
         if pending is None:
             return {
                 "status": "unknown",
                 "reason": "nothing-pending",
                 "verified_final_state": None,
             }
+        if not self.store_ok:
+            return self._still_pending(reconcile_key, "store-unverified")
+        if pending.get("phase") in ("intent-uncertain", "intent-durable"):
+            return self._finish(reconcile_key, pending, None, "not_applied")
+        existing = pending.get("receipt") or self._stored_receipt(pending["dedup_id"])
+        if existing is not None:
+            pending["receipt"] = existing
+            return self._finish(
+                reconcile_key, pending, existing.get("verified_final_state"), "receipt"
+            )
         known, final_state = self._observe(pending["target"])
         if not known:
-            return {
-                "status": "pending_reconcile",
-                "reason": "still-unknown",
-                "verified_final_state": None,
-            }
-        if _state_digest(final_state) != pending.get("expected_digest"):
-            return {
-                "status": "pending_reconcile",
-                "reason": "final-state-mismatch",
-                "verified_final_state": None,
-                "observed_final_state": final_state,
-            }
-        del self.pending[decision_id]
-        # Reconciliation closes the effect with an authenticated receipt, not a
-        # loose event: the verified final state is the same field a direct
-        # dispatch receipt carries.
-        self._close(pending, final_state)
-        return {"status": "verified", "verified_final_state": final_state}
+            return self._still_pending(reconcile_key, "still-unknown")
+        if not _matches(final_state, pending.get("expected_digest")):
+            return self._still_pending(
+                reconcile_key, "final-state-mismatch", observed=final_state
+            )
+        if pending.get("phase") != "applied":
+            return self._finish(reconcile_key, pending, final_state, "observed")
+        return self._finish(reconcile_key, pending, final_state, "receipt")
 
     def grant_standing(self, authority_id: str, scope: dict, expires_at: float) -> dict:
         """Explicit standing authority, scoped to operations and targets."""
@@ -711,6 +849,8 @@ class HostBroker:
     def dispatch_standing(
         self, standing: object, operation: str, arguments: dict, target: str
     ) -> dict:
+        if not self.store_ok:
+            return _denied("store-unverified")
         stored = self._authentic_standing(standing)
         if stored is None:
             return _denied("not-a-standing-grant")
@@ -739,6 +879,7 @@ class HostBroker:
             },
             arguments=arguments,
             consume=lambda: self.standing_used.add(stored["token"]),
+            release=lambda: self.standing_used.discard(stored["token"]),
         )
 
     # -- internals --------------------------------------------------------- #
@@ -752,8 +893,47 @@ class HostBroker:
         value = self.observer.verify(target)
         return value is not None, value
 
+    def _append(self, event: dict) -> dict:
+        """Append to the authority store; an uncertain write untrusts it."""
+        if not self.store_ok:
+            raise StoreAppendError("store unverified", committed=False)
+        try:
+            return self.store.append(event)
+        except StoreAppendError as exc:
+            if exc.committed is not False:
+                self.store_ok = False
+            raise
+
+    def _stored_receipt(self, dedup_id: object) -> dict | None:
+        for row in self.store.records():
+            if (
+                row.get("kind") == "receipt"
+                and row.get("dedup_id") == dedup_id
+                and self.store.verify_record(row)
+            ):
+                return row
+        return None
+
+    @staticmethod
+    def _observed(value: object) -> dict:
+        if value is ABSENT:
+            return {"observed_final_state": None, "observed_absent": True}
+        return {"observed_final_state": value}
+
+    def _still_pending(self, key: str, reason: str, **observed) -> dict:
+        result = {
+            "status": "pending_reconcile",
+            "receipt": None,
+            "reason": reason,
+            "verified_final_state": None,
+            "reconcile_key": key,
+        }
+        if "observed" in observed:
+            result.update(self._observed(observed["observed"]))
+        return result
+
     def _apply_and_verify(
-        self, *, key: str, pending: dict, arguments: dict, consume
+        self, *, key: str, pending: dict, arguments: dict, consume, release
     ) -> dict:
         """Persist intent, apply once, and accept only the authorized state."""
         derive = getattr(self.observer, "expected_state", None)
@@ -765,69 +945,133 @@ class HostBroker:
         expected_digest = _state_digest(expected)
         if expected_digest is None:
             return _denied("unsupported-operation")
-        pending = dict(pending, expected_digest=expected_digest)
+        pending = dict(
+            pending, expected_digest=expected_digest, phase="intent-uncertain"
+        )
 
         # Consume, then persist the intent, before the effect: a crash or an
         # unknown final state must leave neither a replayable grant nor a
         # forgotten in-flight effect. recover() rebuilds both from this row.
         consume()
         self.pending[key] = pending
-        self.store.append(
-            {
-                "kind": "event",
-                "event": _INTENT_EVENT,
-                "pending_key": key,
-                **{field: pending[field] for field in _PENDING_FIELDS},
-            }
-        )
+        try:
+            self._append(
+                {
+                    "kind": "event",
+                    "event": _INTENT_EVENT,
+                    "pending_key": key,
+                    **{field: pending[field] for field in _PENDING_FIELDS},
+                }
+            )
+        except StoreAppendError as exc:
+            if exc.committed is False:
+                # Provably nothing was written: undo the reservation so the
+                # caller can retry the same grant.
+                del self.pending[key]
+                release()
+                return _denied("intent-not-persisted")
+            # The row may be durable. The effect has not run; keep the grant
+            # consumed and the decision blocked until reconcile() can read the
+            # store again.
+            return self._still_pending(key, "intent-uncertain")
+        pending["phase"] = "intent"
+
         self.observer.apply(pending["operation"], arguments, pending["target"])
+        pending["phase"] = "applied"
+        try:
+            # Effect-specific evidence for a restart: the broker's own apply
+            # returned. Without it, reconcile can only report an observation.
+            self._append(
+                {
+                    "kind": "event",
+                    "event": _APPLIED_EVENT,
+                    "pending_key": key,
+                    "decision_id": pending["decision_id"],
+                    "dedup_id": pending["dedup_id"],
+                }
+            )
+        except StoreAppendError:
+            pass  # in-process evidence stands; an uncertain write untrusted the store
         known, final_state = self._observe(pending["target"])
-        if not known or _state_digest(final_state) != expected_digest:
-            result = {
-                "status": "pending_reconcile",
-                "receipt": None,
-                "reason": "unknown-final-state"
-                if not known
-                else "final-state-mismatch",
-                "verified_final_state": None,
-                "reconcile_key": key,
-            }
-            if known:
-                result["observed_final_state"] = final_state
-            return result
+        if not known:
+            return self._still_pending(key, "unknown-final-state")
+        if not _matches(final_state, expected_digest):
+            return self._still_pending(
+                key, "final-state-mismatch", observed=final_state
+            )
+        return self._finish(key, pending, final_state, "receipt", direct=True)
 
+    def _finish(
+        self,
+        key: str,
+        pending: dict,
+        final_state: object,
+        outcome: str,
+        direct: bool = False,
+    ) -> dict:
+        """Close an intent; it stays pending unless every write succeeds."""
+        try:
+            recorded = self._close(pending, final_state, outcome)
+        except StoreAppendError:
+            return self._still_pending(key, "close-not-persisted")
         del self.pending[key]
-        recorded = self._close(pending, final_state)
-        return {
-            "status": "applied",
-            "receipt": recorded,
-            "reason": None,
-            "verified_final_state": final_state,
+        if outcome == "receipt":
+            return {
+                "status": "applied" if direct else "verified",
+                "receipt": recorded,
+                "reason": None,
+                "verified_final_state": final_state,
+            }
+        result = {
+            "status": outcome,
+            "receipt": None,
+            "reason": "effect-unattested"
+            if outcome == "observed"
+            else "effect-not-applied",
+            "verified_final_state": None,
         }
+        if outcome == "observed":
+            result.update(self._observed(final_state))
+        return result
 
-    def _close(self, pending: dict, final_state: object) -> dict:
-        """Write the receipt, then the done marker that releases the intent."""
-        receipt = self._effect_receipt(
-            decision_id=pending["decision_id"],
-            revision=pending["revision"],
-            pick_id=pending["pick_id"],
-            operation=pending["operation"],
-            argument_digest=pending["argument_digest"],
-            actor=pending["actor"],
-            dedup_id=pending["dedup_id"],
-            target=pending["target"],
-            verified_final_state=final_state,
-        )
-        recorded = self.store.append(receipt)
-        self.store.append(
+    def _close(self, pending: dict, final_state: object, outcome: str) -> dict | None:
+        """Write the receipt (at most once per dedup_id), then the done marker."""
+        if outcome == "receipt" and pending.get("receipt") is None:
+            found = self._stored_receipt(pending["dedup_id"])
+            pending["receipt"] = found or self._append(
+                self._effect_receipt(
+                    decision_id=pending["decision_id"],
+                    revision=pending["revision"],
+                    pick_id=pending["pick_id"],
+                    operation=pending["operation"],
+                    argument_digest=pending["argument_digest"],
+                    actor=pending["actor"],
+                    dedup_id=pending["dedup_id"],
+                    target=pending["target"],
+                    verified_final_state=final_state,
+                )
+            )
+        if outcome == "not_applied" and not self._stored_intent(pending["dedup_id"]):
+            return None  # the uncertain intent never reached the store
+        self._append(
             {
                 "kind": "event",
                 "event": _DONE_EVENT,
+                "outcome": outcome,
                 "decision_id": pending["decision_id"],
                 "dedup_id": pending["dedup_id"],
             }
         )
-        return recorded
+        return pending.get("receipt")
+
+    def _stored_intent(self, dedup_id: object) -> bool:
+        return any(
+            row.get("kind") == "event"
+            and row.get("event") == _INTENT_EVENT
+            and row.get("dedup_id") == dedup_id
+            and self.store.verify_record(row)
+            for row in self.store.records()
+        )
 
     def _require(self, decision_id: str) -> dict:
         decision = self.decisions.get(decision_id)
