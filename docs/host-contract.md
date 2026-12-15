@@ -205,22 +205,40 @@ Directory sync is skipped on Windows, which cannot open a directory for
 `repair_head()` publishes a head only after `fsync`ing the log through a fresh
 descriptor (and syncing its directory), whether or not the newline needed
 restoring, because the row may have been written by a process that never got
-to sync it. A row whose write or `fsync` failed **in this process** is never
-re-anchored: after a failed `fsync`, Linux may mark the pages clean without
-writing them, so a retried `fsync` succeeds while the bytes never reach disk.
-The failure is recorded process-wide, keyed by the resolved log path, whether
-it happened in `append()` or in an earlier `repair_head()` sync, so neither the
-store that saw it nor a new `AuthorityStore` opened on the same log in the same
-process ever anchors that row; the store stays `store-unverified` for the life
-of the process. A repair whose sync succeeded but whose head write failed is
-different: the row is durable, only the anchor is stale, and a later
-`repair_head()` may still publish it. The residual limit: a new process (or one
-that did not see the failure) cannot tell such a row apart from a durable one,
+to sync it.
+
+What this process knows is not durable lives in **one process-wide durability
+ledger**, keyed by the symlink-resolved path (so a store opened through an
+alias of the same directory shares it), and it is consulted in one place: the
+verified snapshot that every `verify()`, `append()`, `repair_head()`,
+`recover()` and closed-key lookup reads. It holds three kinds of fact:
+
+| Ledger entry | Set when | Cleared when |
+|---|---|---|
+| Unconfirmed directory | the constructor created it (registered the moment it exists, before its child is created) | a later sync of its parent succeeds |
+| Unsynced row | the row's write or data `fsync` failed, in `append()` or in a `repair_head()` sync (including the newline restore under a head that already names the row) | never in this process |
+| Unsynced store directory entries | the directory sync after a new log's creation or a head's `os.replace` failed, so the new head is visible but not published | a later directory sync of the store succeeds (`repair_head()` or the next head write) |
+
+A snapshot that contains an unsynced row, or sits in a directory whose entries
+are unsynced, is unverified: `recover()` reports `store_verified: False`,
+dispatch stays `store-unverified`, and `append()` refuses with
+`committed=False` before writing. Row data is never retried because after a
+failed `fsync` Linux may mark the pages clean without writing them, so a
+retried `fsync` succeeds while the bytes never reach disk; the store stays
+`store-unverified` for the life of the process. Directory syncs are retried
+because the constructor already treats directory entries that way. A repair
+whose row sync succeeded but whose head write failed is different again: the
+row is durable, only the anchor is stale, and a later `repair_head()` may still
+publish it.
+
+The residual limit: a new process (or one that did not see the failure) starts
+with an empty ledger and cannot tell such a row apart from a durable one,
 because it still reads back from the page cache. A host that needs that case
 closed must restart only after a reboot, or treat any failed `fsync` as fatal
 for the store.
 
-Fields read from the store are untrusted data and never raise. A non-ASCII
+Fields read from the store are untrusted data and never raise (a head nested
+past the JSON decoder's recursion limit is unverified too). A non-ASCII
 `mac` is simply invalid, and so is any string with no UTF-8 form (a JSON
 `"\ud800"` escape decodes to a lone surrogate) in a head or a row: the head
 reads as missing and the row as unauthenticated. `recover()` therefore never

@@ -1505,7 +1505,7 @@ def t_12b_durable_order_and_unreadable_log() -> None:
             # empty ledger and repairs the one-row lag: the lost "\n" is
             # restored and the log is fsynced through a fresh descriptor
             # before the head is published.
-            host_broker._UNSYNCED_ROWS.pop(host_broker._path_key(log), None)
+            host_broker._LEDGER.forget(log)
             reopened = AuthorityStore(log, secret=secret)
             trace.clear()
             assert reopened.repair_head() is True, "one-row lag + lost delimiter"
@@ -1807,7 +1807,7 @@ def t_12b_sync_failures_are_process_wide() -> None:
         finally:
             host_broker.os.replace = real_replace
         # Only a fresh process (empty ledger) may re-anchor it.
-        host_broker._UNSYNCED_ROWS.pop(host_broker._path_key(log), None)
+        host_broker._LEDGER.forget(log)
         assert AuthorityStore(log, secret=secret).repair_head() is True
 
         # Anchor-only failure during repair: the row synced, so it stays
@@ -1893,8 +1893,198 @@ def t_12b_sync_failures_are_process_wide() -> None:
         assert got["store_verified"] is False and broker.store_ok is False, got
 
 
+def t_12b_one_durability_ledger() -> None:
+    """Round-8: one process-wide ledger, keyed by resolved path, consulted by
+    the verified snapshot. Covers symlink aliases, directories registered one
+    at a time, an over-nested head, a delimiter repair whose sync failed under
+    a head that already names the row, and a head whose rename was not synced."""
+    import errno as _errno
+    import os as _os
+    import stat as _stat
+
+    import host_broker
+    from host_broker import AuthorityStore, HostBroker, MockObserver, StoreAppendError
+
+    secret = b"host-only-secret-key"
+    real_fsync, real_open, real_mkdir = (
+        host_broker.os.fsync, host_broker.os.open, host_broker.os.mkdir,
+    )
+
+    def fsync_fails(fd):
+        raise OSError(_errno.EIO, "injected: fsync failed")
+
+    def dir_fsync_fails(fd):
+        if _stat.S_ISDIR(_os.fstat(fd).st_mode):
+            raise OSError(_errno.EIO, "injected: directory fsync failed")
+        return real_fsync(fd)
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(_os.path.realpath(td))
+
+        # Symlink aliases share one ledger; distinct directories do not.
+        real, alias, other = td / "real", td / "alias", td / "other"
+        real.mkdir()
+        try:
+            alias.symlink_to(real, target_is_directory=True)
+            linked = True
+        except (OSError, NotImplementedError):
+            linked = False  # e.g. Windows without the symlink privilege
+        if linked:
+            assert host_broker._path_key(alias / "receipts.log") == (
+                host_broker._path_key(real / "receipts.log")
+            )
+            store = AuthorityStore(real / "receipts.log", secret=secret)
+            store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+            host_broker.os.fsync = fsync_fails
+            try:
+                store.append({"kind": "event", "event": "note", "dedup_id": "b"})
+                raise AssertionError("a failed row fsync is an uncertain append")
+            except StoreAppendError as exc:
+                assert exc.committed is None
+            finally:
+                host_broker.os.fsync = real_fsync
+            via_alias = AuthorityStore(alias / "receipts.log", secret=secret)
+            assert via_alias.repair_head() is False, "alias inherits the failure"
+            assert via_alias.verify() is False
+            separate = AuthorityStore(other / "receipts.log", secret=secret)
+            separate.append({"kind": "event", "event": "note", "dedup_id": "a"})
+            assert separate.verify() is True, "a distinct directory keeps its own ledger"
+            host_broker._LEDGER.forget(alias / "receipts.log")  # fresh process
+            assert AuthorityStore(real / "receipts.log", secret=secret).repair_head()
+
+        # Directories are created one at a time and each is registered the
+        # moment it exists, so a failure partway leaves its ancestors on record.
+        target = td / "new" / "a" / "b" / "receipts.log"
+
+        def mkdir_fails_at_b(path, *a, **k):
+            if Path(path).name == "b":
+                raise OSError(_errno.EIO, "injected: mkdir failed")
+            return real_mkdir(path, *a, **k)
+
+        host_broker.os.mkdir = mkdir_fails_at_b
+        try:
+            AuthorityStore(target, secret=secret)
+            raise AssertionError("a failed mkdir must raise")
+        except OSError:
+            pass
+        finally:
+            host_broker.os.mkdir = real_mkdir
+        for created in (td / "new", td / "new" / "a"):
+            assert host_broker._path_key(created) in host_broker._LEDGER.dirs, created
+        if _os.name != "nt":
+            fd_names: dict[int, str] = {}
+            synced: list[str] = []
+
+            def open_(p, flags, *a, **k):
+                fd = real_open(p, flags, *a, **k)
+                fd_names[fd] = str(Path(p))
+                return fd
+
+            def tracing_fsync(fd):
+                if fd in fd_names:
+                    synced.append(fd_names[fd])
+                return real_fsync(fd)
+
+            host_broker.os.open, host_broker.os.fsync = open_, tracing_fsync
+            try:
+                AuthorityStore(target, secret=secret)
+            finally:
+                host_broker.os.open, host_broker.os.fsync = real_open, real_fsync
+            assert synced == [str(td / "new" / "a"), str(td / "new"), str(td)], synced
+        else:
+            AuthorityStore(target, secret=secret)
+        assert not any(
+            host_broker._path_key(p) in host_broker._LEDGER.dirs
+            for p in (td / "new", td / "new" / "a", td / "new" / "a" / "b")
+        )
+
+        # A head nested past the decoder's limit is unverified, never raised.
+        root = td / "nested"
+        store = AuthorityStore(root / "receipts.log", secret=secret)
+        store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        (root / "receipts.log.head").write_text("[" * 200000, encoding="utf-8")
+        assert store._read_head() is None
+        assert store.verify() is False and store.repair_head() is False
+        broker = HostBroker(store, MockObserver())
+        assert broker.recover()["store_verified"] is False
+
+        # A delimiter repair whose sync fails, under a head that already
+        # names the row: the "\n" reached the file, but the row is unsynced
+        # for the rest of the process, so nothing verifies it.
+        root = td / "delimiter"
+        store = AuthorityStore(root / "receipts.log", secret=secret)
+        store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        log = root / "receipts.log"
+        log.write_bytes(log.read_bytes()[:-1])
+        host_broker.os.fsync = fsync_fails
+        try:
+            assert store.repair_head() is False
+        finally:
+            host_broker.os.fsync = real_fsync
+        assert log.read_bytes().endswith(b"\n"), "the delimiter write landed"
+        assert store.verify() is False, "an unsynced row never verifies"
+        assert store.repair_head() is False
+        assert AuthorityStore(log, secret=secret).verify() is False
+        broker = HostBroker(store, MockObserver())
+        assert broker.recover()["store_verified"] is False and broker.store_ok is False
+        host_broker._LEDGER.forget(log)  # a fresh process
+        assert AuthorityStore(log, secret=secret).verify() is True
+        # A delimiter repair whose sync succeeds verifies normally.
+        log.write_bytes(log.read_bytes()[:-1])
+        assert store.repair_head() is True and store.verify() is True
+
+        if _os.name != "nt":
+            # A head renamed into place whose directory sync failed is not
+            # published: unverified until a later directory sync succeeds.
+            root = td / "unpublished"
+            store = AuthorityStore(root / "receipts.log", secret=secret)
+            store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+            host_broker.os.fsync = dir_fsync_fails
+            try:
+                try:
+                    store.append({"kind": "event", "event": "note", "dedup_id": "b"})
+                    raise AssertionError("an unsynced head rename is uncertain")
+                except StoreAppendError as exc:
+                    assert exc.committed is None
+                head = json.loads((root / "receipts.log.head").read_text("utf-8"))
+                assert head["seq"] == 2, "the rename landed"
+                assert store.verify() is False
+                assert AuthorityStore(root / "receipts.log", secret=secret).verify() is False
+                broker = HostBroker(store, MockObserver())
+                assert broker.recover()["store_verified"] is False
+                assert store.repair_head() is False, "the directory sync still fails"
+            finally:
+                host_broker.os.fsync = real_fsync
+            assert store.repair_head() is True and store.verify() is True
+            assert broker.recover()["store_verified"] is True
+
+            # The same for the genesis head of a new log.
+            root = td / "genesis"
+            store = AuthorityStore(root / "receipts.log", secret=secret)
+            host_broker.os.fsync = dir_fsync_fails
+            try:
+                try:
+                    store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+                    raise AssertionError("an unsynced genesis rename must fail")
+                except StoreAppendError as exc:
+                    assert exc.committed is False
+            finally:
+                host_broker.os.fsync = real_fsync
+            assert (root / "receipts.log.head").exists()
+            assert store.verify() is False
+            try:
+                store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+                raise AssertionError("append refuses an unpublished genesis head")
+            except StoreAppendError as exc:
+                assert exc.committed is False and exc.unverified is True
+            assert store.repair_head() is True and store.verify() is True
+            store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+            assert store.verify() is True
+
+
 def run() -> int:
     checks = [
+        ("12b one durability ledger", t_12b_one_durability_ledger),
         ("12b sync failures are process-wide", t_12b_sync_failures_are_process_wide),
         ("12b chain checked on append + close", t_12b_chain_checked_on_append_and_close),
         ("12b durable order + unreadable log", t_12b_durable_order_and_unreadable_log),

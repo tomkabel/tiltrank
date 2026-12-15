@@ -186,38 +186,98 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
+def _resolved(path: Path) -> Path:
+    """``path`` with every symlink resolved, so aliases name one file."""
+    return Path(os.path.realpath(os.fspath(path)))
+
+
 def _path_key(path: Path) -> str:
-    """A process-wide identity for a file or directory, stable across stores."""
-    return os.path.normcase(os.path.abspath(os.fspath(path)))
+    """A process-wide identity for a file or directory, stable across stores
+    and across symlinked names of the same file."""
+    return os.path.normcase(os.fspath(_resolved(path)))
 
 
-# Process-wide durability ledgers. A failed fsync is a fact about the file or
-# directory, not about the AuthorityStore object that saw it fail, so a new
-# store opened on the same path in the same process must inherit it.
-#   _UNCONFIRMED_DIRS: directories whose entry (in their parent) is not known
-#     to be durable because the parent sync failed. Every store construction
-#     resyncs their parents before anything is recorded inside them.
-#   _UNSYNCED_ROWS: per resolved log path, the payload digests of rows whose
-#     write or fsync failed. repair_head() never anchors them: a retried fsync
-#     after a failed one proves nothing (the kernel may have dropped the dirty
-#     pages and still serve them from the page cache).
-_UNCONFIRMED_DIRS: set[str] = set()
-_UNSYNCED_ROWS: dict[str, set[str]] = {}
+class _DurabilityLedger:
+    """Process-wide facts about what is not known to be durable.
+
+    A failed fsync is a fact about the file or directory, not about the
+    AuthorityStore object that saw it fail, nor about the name it was opened
+    under: every entry is keyed by the symlink-resolved path, so a new store in
+    the same process, opened through any alias, inherits it. One ledger holds
+    all three kinds, and ``AuthorityStore._verified_of`` (the single snapshot
+    every verify, append, repair, recover and closed lookup reads) consults it:
+
+    * ``dirs``: directories whose entry in their parent is not known durable
+      (created, parent sync not yet succeeded). Every store construction
+      resyncs their parents before anything is recorded inside them.
+    * ``rows``: per log, payload digests of rows whose write or fsync failed.
+      A snapshot containing one never verifies in this process: a retried
+      fsync after a failed one proves nothing (Linux may have marked the
+      dirty pages clean and still serve them from the page cache). Only a
+      fresh process (``forget``) starts without them.
+    * ``entries``: store directories whose own entries (the log's creation,
+      the head's rename) were made but whose directory sync failed, so they
+      may not survive a crash. Snapshots there verify again only after a later
+      directory sync succeeds (``entries_synced``). Directory syncs are
+      retried, exactly as for ``dirs``; row data is not (``rows``).
+    """
+
+    def __init__(self) -> None:
+        self.dirs: set[str] = set()
+        self._rows: dict[str, set[str]] = {}
+        self._entries: set[str] = set()
+
+    def rows(self, log: Path) -> set[str]:
+        return self._rows.setdefault(_path_key(log), set())
+
+    def row_unsynced(self, log: Path, payload_digest: str) -> None:
+        self.rows(log).add(payload_digest)
+
+    def entries_unsynced(self, directory: Path) -> None:
+        self._entries.add(_path_key(directory))
+
+    def entries_synced(self, directory: Path) -> None:
+        self._entries.discard(_path_key(directory))
+
+    def entries_pending(self, directory: Path) -> bool:
+        return _path_key(directory) in self._entries
+
+    def blocks(self, log: Path, chain: list[dict]) -> bool:
+        """True when this process knows part of the snapshot is not durable."""
+        if self.entries_pending(log.parent):
+            return True
+        unsynced = self._rows.get(_path_key(log))
+        return bool(unsynced) and any(
+            row.get("payload_digest") in unsynced for row in chain
+        )
+
+    def forget(self, log: Path) -> None:
+        """Drop what this process knows about ``log`` and its directory: the
+        state a fresh process starts in (verifiers use it to model a restart)."""
+        self._rows.pop(_path_key(log), None)
+        self._entries.discard(_path_key(Path(log).parent))
+
+
+_LEDGER = _DurabilityLedger()
 
 
 def _make_dirs_durable(directory: Path) -> None:
     """Create ``directory`` (and missing ancestors) so the entries survive a crash.
 
-    ``mkdir`` only makes a new directory's entry durable once its parent is
-    synced. Every directory this call creates gets its parent synced, deepest
-    first, before the store can record anything inside it. A directory whose
-    parent sync failed (here, or in an earlier store construction in this
+    The path is symlink-resolved first, so the entries synced are the ones
+    that hold the store, and the ledger is shared by every alias. ``mkdir``
+    only makes a new directory's entry durable once its parent is synced.
+    Missing directories are created one at a time, shallowest first, and each
+    is registered as unconfirmed the moment it exists, before its child is
+    attempted, so a failure partway leaves every created ancestor on record.
+    Parents are then synced deepest first over the whole chain. A directory
+    whose parent sync failed (here, or in an earlier construction in this
     process) stays unconfirmed: its parent is synced again on every later
     construction until one succeeds, and the failure is raised meanwhile, so
     no store treats an unconfirmed directory as durable. Directories that
     already existed and were never unconfirmed are left alone.
     """
-    directory = Path(directory)
+    directory = _resolved(directory)
     missing: list[Path] = []
     probe = directory
     while not probe.exists():
@@ -225,18 +285,21 @@ def _make_dirs_durable(directory: Path) -> None:
         if probe.parent == probe:
             break
         probe = probe.parent
-    directory.mkdir(parents=True, exist_ok=True)
-    for created in missing:
-        _UNCONFIRMED_DIRS.add(_path_key(created))
+    for entry in reversed(missing):
+        try:
+            os.mkdir(entry)
+        except FileExistsError:
+            if not entry.is_dir():
+                raise
+        _LEDGER.dirs.add(_path_key(entry))
     # Deepest first, over the whole existing chain, so an unconfirmed ancestor
     # created by an earlier, failed construction is retried as well.
-    chain = [directory, *directory.parents]
-    for entry in chain:
+    for entry in [directory, *directory.parents]:
         key = _path_key(entry)
-        if key not in _UNCONFIRMED_DIRS:
+        if key not in _LEDGER.dirs:
             continue
         _fsync_dir(entry.parent)  # raises: the entry stays unconfirmed
-        _UNCONFIRMED_DIRS.discard(key)
+        _LEDGER.dirs.discard(key)
 
 
 _FSYNC_UNSUPPORTED = frozenset(
@@ -273,12 +336,14 @@ class AuthorityStore:
         # The row this process wrote whose head update then failed. It is the
         # only in-memory knowledge repair_head() trusts beyond the files.
         self._unanchored: dict | None = None
-        # Payload digests of rows whose write or fsync failed in this process,
-        # shared by every store on this log path (see _UNSYNCED_ROWS).
-        self._unsynced: set[str] = _UNSYNCED_ROWS.setdefault(
-            _path_key(self.path), set()
-        )
         _make_dirs_durable(self.path.parent)
+
+    @property
+    def _unsynced(self) -> set[str]:
+        """Payload digests of rows whose write or fsync failed in this
+        process, shared by every store on this log under any name. Read from
+        the ledger each time, never cached, so every store sees one truth."""
+        return _LEDGER.rows(self.path)
 
     def _mac(self, payload_digest: str, prev: str) -> str:
         message = f"{payload_digest}\n{prev}".encode("utf-8")
@@ -287,6 +352,17 @@ class AuthorityStore:
     def _anchor_mac(self, seq: int, payload_digest: str) -> str:
         message = f"anchor\n{seq}\n{payload_digest}".encode("utf-8")
         return hmac.new(self._secret, message, hashlib.sha256).hexdigest()
+
+    def _sync_entries(self) -> None:
+        """Sync the store directory, so the log's creation and the head's
+        rename survive a crash. A failure leaves the directory on the ledger
+        (every snapshot unverified) until a later sync here succeeds."""
+        try:
+            _fsync_dir(self.path.parent)
+        except BaseException:
+            _LEDGER.entries_unsynced(self.path.parent)
+            raise
+        _LEDGER.entries_synced(self.path.parent)
 
     def _write_head(self, record: dict) -> None:
         self._write_anchor(record["seq"], record["payload_digest"])
@@ -322,8 +398,11 @@ class AuthorityStore:
                 pass
             raise
         # The rename itself lives in the directory entry: sync it so a crash
-        # cannot roll the published head back to its predecessor.
-        _fsync_dir(self.head_path.parent)
+        # cannot roll the published head back to its predecessor. Until that
+        # sync succeeds the new head is visible but not published: the ledger
+        # keeps every snapshot unverified, and only a later successful
+        # directory sync (here or in repair_head) publishes it.
+        self._sync_entries()
 
     def _read_head(self) -> dict | None:
         """The signed head, or None when absent, unreadable or forged.
@@ -336,7 +415,9 @@ class AuthorityStore:
             return None
         try:
             head = json.loads(self.head_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
+            # Unreadable, undecodable, or nested past the decoder's limit:
+            # nothing this store signed, so the head is unverified.
             return None
         if not isinstance(head, dict):
             return None
@@ -430,6 +511,8 @@ class AuthorityStore:
         try:
             lines = self._split(text)
             if not lines:
+                if _LEDGER.entries_pending(self.path.parent):
+                    raise ValueError("signed head not durably published")
                 head = self._read_head()
                 if head is None:
                     if self.head_path.exists():
@@ -475,14 +558,23 @@ class AuthorityStore:
                 # could leave a signed head over a row the disk never kept.
                 handle.flush()
                 os.fsync(handle.fileno())
-            if created:
-                _fsync_dir(self.path.parent)
         except Exception as exc:  # noqa: BLE001 - the row may be on disk
-            self._unsynced.add(record["payload_digest"])
+            _LEDGER.row_unsynced(self.path, record["payload_digest"])
             raise StoreAppendError(f"append uncertain: {exc}", committed=None) from exc
+        if created:
+            try:
+                # A new log's own entry must survive a crash too.
+                self._sync_entries()
+            except Exception as exc:  # noqa: BLE001 - the row is synced, its entry may not be
+                raise StoreAppendError(
+                    f"append uncertain: log entry not synced: {exc}", committed=None
+                ) from exc
         try:
             self._write_head(record)
-        except Exception as exc:  # noqa: BLE001 - the row is on disk, the head is stale
+        except Exception as exc:  # noqa: BLE001 - the row is durable, the head is not published
+            # The head write, its rename, or the directory sync after the
+            # rename failed. The row is durable either way, so this is the
+            # repairable case (an unpublished head is on the ledger).
             self._unanchored = record
             raise StoreAppendError(
                 f"append uncertain: head not updated: {exc}", committed=None
@@ -553,7 +645,9 @@ class AuthorityStore:
         against the same bytes the caller then reads, so an answer drawn from
         the returned rows can never come from a log that changed between the
         check and the lookup. None when anything fails, including a log that
-        cannot be read or decoded.
+        cannot be read or decoded, and a snapshot the process-wide durability
+        ledger knows is not durable (a row whose sync failed, a head whose
+        rename was not synced).
         """
         return self.snapshot()[0]
 
@@ -573,6 +667,10 @@ class AuthorityStore:
     def _verified_of(self, text: str) -> list[dict] | None:
         chain = self._chain_of(self._split(text))
         if chain is None or not self._framed(text):
+            return None
+        # The one place durability knowledge is consulted: every verify,
+        # append, repair, recover and closed lookup reads this snapshot.
+        if _LEDGER.blocks(self.path, chain):
             return None
         head = self._read_head()
         if not chain:
@@ -643,13 +741,24 @@ class AuthorityStore:
         if text is None:
             return False  # unreadable: nothing is known, nothing is written
         chain = self._chain_of(self._split(text))
+        if chain is None:
+            return False
+        if any(row["payload_digest"] in self._unsynced for row in chain):
+            # This process saw a row's own write or fsync fail; a second fsync
+            # cannot establish it is on disk. Nothing is synced or published,
+            # whether or not the head already names that row.
+            return False
         if not chain:
-            return False
+            # An empty log: only a genesis head whose rename was not synced
+            # can be repaired, by a directory sync that now succeeds.
+            if not _LEDGER.entries_pending(self.path.parent):
+                return False
+            try:
+                self._sync_entries()
+            except OSError:
+                return False
+            return self.verify()
         last = chain[-1]
-        if last["payload_digest"] in self._unsynced:
-            # This process saw that row's own write or fsync fail; a second
-            # fsync cannot establish it is on disk. Stay unverified.
-            return False
         head = self._read_head()
         if head is None:
             return False
@@ -691,19 +800,28 @@ class AuthorityStore:
                     handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
-            _fsync_dir(self.path.parent)
         except OSError:
             # The same rule as append(): once a sync of this row has failed, a
             # later one that succeeds proves nothing, so no store in this
-            # process may anchor it.
-            self._unsynced.add(last["payload_digest"])
+            # process may anchor or verify it (the ledger blocks every later
+            # snapshot that contains it, even under a head that names it).
+            _LEDGER.row_unsynced(self.path, last["payload_digest"])
+            return False
+        try:
+            # The directory holding the log and the head: a head renamed into
+            # place earlier whose own directory sync failed is published only
+            # once this succeeds; until then it stays on the ledger.
+            self._sync_entries()
+        except OSError:
             return False
         if not current:
             try:
                 self._write_head(last)
             except OSError:
-                # The row is durable; only the anchor update failed. That is
-                # the repairable case, so remember the row, not a sync failure.
+                # The row is durable; publishing its head failed (the write,
+                # the rename, or the directory sync after the rename, which
+                # leaves the head on the ledger as unpublished). That is the
+                # repairable case, so remember the row, not a sync failure.
                 self._unanchored = last
                 return False
         if not self.verify():
