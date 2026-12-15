@@ -1562,6 +1562,476 @@ def test_benchmark_is_held_out_from_the_dev_set() -> None:
     assert len({c["id"] for c in bench}) == len(bench)
 
 
+# --------------------------------------------------------------------------- #
+# option identity: one row first, then that row's eligibility (PR 49 review)
+# --------------------------------------------------------------------------- #
+import rubric as _rubric  # noqa: E402
+
+
+def _twins(**extra) -> dict:
+    """`Alpha` and fullwidth `Ａｌｐｈａ`: one canonical key, two options."""
+    rows = [
+        dict(choice("Alpha", fit_to_constraints=HIGH), id="id-a"),
+        dict(choice("Ａｌｐｈａ", fit_to_constraints=MID), id="id-b"),
+        dict(choice("Beta", fit_to_constraints=LOW), id="id-c"),
+    ]
+    payload = {"choices": rows, "requirements": SOFT}
+    payload.update(extra)
+    return payload
+
+
+def _state(payload: dict) -> dict:
+    verdict = ranked(payload["choices"])
+    return _rubric.decision_state(payload, verdict)
+
+
+def test_displayed_label_resolves_the_row_it_was_rendered_from() -> None:
+    rows = [choice("Blue\u200bGreen", fit_to_constraints=HIGH), choice("Red")]
+    verdict = ranked(rows)
+    assert verdict.ranked[0].label == "Blue Green"
+    for offered in (None, ["Blue Green"]):
+        payload = {"choices": rows, "pick": "Blue Green"}
+        if offered is not None:
+            payload["choices_offered"] = offered
+        state = _rubric.decision_state(payload, verdict)
+        assert state["confirmed_pick"] == "Blue Green", state
+        assert state["revised_decision_required"] is False
+    with_id = [dict(rows[0], id="bg"), rows[1]]
+    state = _rubric.decision_state(
+        {"choices": with_id, "pick": "Blue Green", "pick_id": "bg"}, verdict
+    )
+    assert state["confirmed_id"] == "bg", state
+
+
+def test_offered_opaque_id_does_not_widen_to_a_canonical_twin() -> None:
+    state = _state(_twins(choices_offered=["id-a"], pick_id="id-b"))
+    assert state["confirmed_pick"] is None
+    assert state["attempted_id"] == "id-b"
+    state = _state(_twins(choices_offered=["id-a"], pick_id="id-a"))
+    assert state["confirmed_pick"] == "Alpha" and state["confirmed_id"] == "id-a"
+
+
+def test_eligibility_is_checked_on_the_resolved_row() -> None:
+    payload = _twins()
+    payload["choices"][0]["feasible"] = False  # Alpha excluded, Ａｌｐｈａ eligible
+    verdict = ranked(payload["choices"])
+    both = dict(payload, pick="Ａｌｐｈａ", pick_id="id-b")
+    assert _rubric.decision_state(both, verdict)["confirmed_pick"] == "Ａｌｐｈａ"
+    alone = dict(payload, pick="Ａｌｐｈａ")
+    assert _rubric.decision_state(alone, verdict)["confirmed_pick"] == "Ａｌｐｈａ"
+    # The excluded row stays excluded even though its twin is eligible.
+    excluded = _rubric.decision_state(dict(payload, pick="Alpha"), verdict)
+    assert excluded["confirmed_pick"] is None
+    assert excluded["attempted_override"] == "Alpha"
+    assert excluded["attempted_id"] == "id-a"
+    # An id naming one row cannot be paired with the exact label of its twin.
+    mixed = _rubric.decision_state(dict(payload, pick="Alpha", pick_id="id-b"), verdict)
+    assert mixed["confirmed_pick"] is None and mixed["id_label_mismatch"]
+
+
+def test_id_label_mismatch_is_not_reported_as_new_free_text() -> None:
+    payload = _twins()
+    verdict = ranked(payload["choices"])
+    # id-b is Ａｌｐｈａ; "Beta" is another real row: a broken pair, not new text.
+    pair = dict(payload, pick="Beta", pick_id="id-b")
+    state = _rubric.decision_state(pair, verdict)
+    assert state["id_label_mismatch"] is True
+    assert state["revised_decision_required"] is False
+    assert state["attempted_override"] == "Beta" and state["attempted_id"] == "id-b"
+    assert state["confirmed_pick"] is None
+    raises(
+        lambda: _rubric.decision_fields(pair, verdict),
+        containing="name different options",
+    )
+    # Unknown label with a real id is still a broken pair, not free text to score.
+    unknown = dict(payload, pick="Gamma", pick_id="id-b")
+    raises(
+        lambda: _rubric.decision_fields(unknown, verdict), containing="Resend the pair"
+    )
+    # Free text from the Other box stays a revised decision.
+    other = dict(payload, pick="Gamma", pick_id="id-b", pick_source="other")
+    state = _rubric.decision_state(other, verdict)
+    assert state["revised_decision_required"] and not state["id_label_mismatch"]
+    raises(lambda: _rubric.decision_fields(other, verdict), containing="new free text")
+    # Label-only new text keeps the score-again instruction.
+    raises(
+        lambda: _rubric.decision_fields(dict(payload, pick="Gamma"), verdict),
+        containing="Score it as a labelled option",
+    )
+    # The CLI reports the mismatch, not a request to rescore.
+    proc = cli(pair)
+    assert proc.returncode == 1 and "name different options" in proc.stderr, proc.stderr
+
+
+def test_duplicate_supplied_ids_are_rejected_before_anything_resolves() -> None:
+    rows = [
+        dict(choice("A", fit_to_constraints=HIGH), id="same"),
+        dict(choice("B"), id="same"),
+    ]
+    raises(
+        lambda: _rubric.rank_choices(rows, requirements=SOFT),
+        containing="both carry the id",
+    )
+    raises(lambda: _rubric.assign_choice_ids(rows), containing="both carry the id")
+    raises(lambda: _rubric.menu_ids(rows), containing="both carry the id")
+    proc = cli({"choices": rows, "pick": "A"})
+    assert proc.returncode == 1 and "both carry the id" in proc.stderr, proc.stderr
+
+
+def test_generated_ids_never_take_a_supplied_id() -> None:
+    # Row 0 has no id; row 1 brings the id row 0 would have been generated.
+    taken = _rubric.option_id({"label": "Alpha"})
+    rows = [{"label": "Alpha"}, {"label": "Beta", "id": taken}, {"label": "Gamma"}]
+    ids = _rubric.menu_ids(rows)
+    assert ids[1] == taken  # supplied id kept unchanged
+    assert ids[0] != taken and len(set(ids)) == 3
+    # A generated id that collides with nothing is left exactly as before.
+    assert ids[2] == _rubric.option_id({"label": "Gamma"})
+    assert ids == [c["id"] for c in _rubric.assign_choice_ids(rows)]
+    # A supplied id equal to the label is still a supplied id: kept, and used
+    # for both resolution and the log rows.
+    same = [{"label": "Alpha", "id": "Alpha"}, {"label": "Beta"}]
+    assert _rubric.menu_ids(same)[0] == "Alpha"
+    assert [c["id"] for c in _rubric.assign_choice_ids(same)][0] == "Alpha"
+
+
+def test_ambiguous_label_pick_requires_an_id() -> None:
+    payload = _twins(pick="ALPHA")
+    verdict = ranked(payload["choices"])
+    state = _rubric.decision_state(payload, verdict)
+    assert state["ambiguous_pick"] is True and state["confirmed_pick"] is None
+    assert state["revised_decision_required"] is False
+    raises(
+        lambda: _rubric.decision_fields(payload, verdict),
+        containing="matches more than one option",
+    )
+    resolved = _rubric.decision_state(dict(payload, pick_id="id-b"), verdict)
+    assert (
+        resolved["confirmed_pick"] == "Ａｌｐｈａ"
+        and resolved["confirmed_id"] == "id-b"
+    )
+
+
+def test_unknown_opaque_id_is_kept_and_logged_as_an_attempt() -> None:
+    payload = _twins(pick_id="not-on-the-menu")
+    verdict = ranked(payload["choices"])
+    state = _rubric.decision_state(payload, verdict)
+    assert state["attempted_override"] is None
+    assert state["attempted_id"] == "not-on-the-menu"
+    assert state["confirmed_pick"] is None and state["confirmed_id"] is None
+    raises(lambda: _rubric.decision_fields(payload, verdict), containing="'pick_id'")
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        _rubric.append_override_attempt(log, payload, verdict)
+        row = json.loads(log.read_text(encoding="utf-8"))
+    assert row["kind"] == "override_attempt" and row["pick"] is None
+    assert row["decision_state"]["attempted_id"] == "not-on-the-menu"
+    assert row["decision_state"]["confirmed_pick"] is None
+
+
+def test_cli_log_records_an_attempted_override_as_its_own_row() -> None:
+    """SKILL.md's only allowed command must be able to write the row it requires."""
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        env = {"TILTRANK_LOG_BASE": tmp}
+        never_offered = _twins(pick="Beta", choices_offered=["id-a", "id-b"])
+        unknown_id = _twins(pick_id="not-on-the-menu")
+        for payload in (never_offered, unknown_id):
+            proc = cli(payload, "--log", str(log), env=env)
+            assert proc.returncode == 1, proc.stderr
+            assert "override_attempt row" in proc.stderr, proc.stderr
+        rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        assert [r["kind"] for r in rows] == ["override_attempt"] * 2, rows
+        assert all(r["pick"] is None for r in rows)
+        assert rows[0]["decision_state"]["attempted_override"] == "Beta"
+        assert rows[1]["decision_state"]["attempted_id"] == "not-on-the-menu"
+        assert all(r["decision_state"]["confirmed_pick"] is None for r in rows)
+
+        # Not overrides: new free text, an ambiguous label, an id/label
+        # mismatch. Rejected, and nothing is written for them.
+        for payload in (
+            _twins(pick="Gamma"),
+            _twins(pick="alpha"),
+            _twins(pick="Beta", pick_id="id-a"),
+        ):
+            proc = cli(payload, "--log", str(log), env=env)
+            assert proc.returncode == 1 and "override_attempt" not in proc.stderr, (
+                payload,
+                proc.stderr,
+            )
+        assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+        # Without --log nothing is written, and the pick is still rejected.
+        proc = cli(never_offered, env=env)
+        assert proc.returncode == 1 and "override_attempt row (pick" not in proc.stderr
+        # The CLI keeps its own containment: a log outside the base is refused.
+        with tempfile.TemporaryDirectory() as other:
+            outside = Path(other) / "x.log"
+            proc = cli(never_offered, "--log", str(outside), env=env)
+            assert proc.returncode == 1 and not outside.exists(), proc.stderr
+    raises(
+        lambda: _rubric.append_override_attempt(
+            Path(tmp) / "d.log", _twins(pick="Gamma"), ranked(_twins()["choices"])
+        ),
+        containing="not an attempted override",
+    )
+
+
+def test_other_text_with_an_unknown_id_is_a_new_candidate() -> None:
+    # Text typed in the Other box goes to the new-candidate workflow even when
+    # a stale or unknown id rides along with it.
+    state = _state(_twins(pick="Gamma", pick_id="stale-id", pick_source="other"))
+    assert state["revised_decision_required"] is True, state
+    assert state["confirmed_pick"] is None
+    assert state["attempted_override"] == "Gamma"
+    assert state["attempted_id"] == "stale-id"
+    verdict = ranked(_twins()["choices"])
+    raises(
+        lambda: _rubric.decision_fields(
+            _twins(pick="Gamma", pick_id="stale-id", pick_source="other"), verdict
+        ),
+        containing="Gamma",
+    )
+    assert not _rubric.is_override_attempt(
+        _twins(pick="Gamma", pick_id="stale-id", pick_source="other"), verdict
+    )
+    # Without Other text the unknown id stays an unconfirmed attempt.
+    for payload in (
+        _twins(pick_id="stale-id"),
+        _twins(pick_id="stale-id", pick_source="other"),
+        _twins(pick="Gamma", pick_id="stale-id"),
+    ):
+        state = _state(payload)
+        assert state["revised_decision_required"] is False, (payload, state)
+        assert state["attempted_id"] == "stale-id" and state["confirmed_pick"] is None
+        assert _rubric.is_override_attempt(payload, verdict), payload
+
+
+def test_cli_malformed_choices_offered_stays_a_validation_error() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        env = {"TILTRANK_LOG_BASE": tmp}
+        for bad in ("id-a", 7, {"id-a": True}):
+            proc = cli(
+                _twins(pick="Beta", choices_offered=bad), "--log", str(log), env=env
+            )
+            assert proc.returncode == 1, proc.stderr
+            assert "Traceback" not in proc.stderr, proc.stderr
+            assert "choices_offered" in proc.stderr, proc.stderr
+        assert not log.exists() or not log.read_text(encoding="utf-8").strip()
+        # A valid rejected choice is still logged as its own row.
+        proc = cli(
+            _twins(pick="Beta", choices_offered=["id-a", "id-b"]),
+            "--log",
+            str(log),
+            env=env,
+        )
+        assert proc.returncode == 1 and "override_attempt row" in proc.stderr
+        rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        assert [r["kind"] for r in rows] == ["override_attempt"], rows
+
+
+def test_malformed_menu_is_rejected_with_or_without_a_pick() -> None:
+    # The menu shape is checked before the no-pick early return, so a payload
+    # with no answer yet fails the same way as one with an answer, and the
+    # same way with and without --log. Non-string entries are no longer
+    # skipped as if the menu offered nothing.
+    verdict = ranked(_twins()["choices"])
+    for bad in ("id-a", 7, {"id-a": True}, ["id-a", 7], [None]):
+        for extra in ({}, {"pick": "Alpha", "pick_id": "id-a"}):
+            payload = _twins(choices_offered=bad, **extra)
+            raises(
+                lambda p=payload: _rubric.decision_fields(p, verdict),
+                containing="choices_offered",
+            )
+        proc = cli(_twins(choices_offered=bad))
+        assert proc.returncode == 1 and "choices_offered" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        proc = cli(
+            _twins(choices_offered=[7]),
+            "--log",
+            str(log),
+            env={"TILTRANK_LOG_BASE": tmp},
+        )
+        assert proc.returncode == 1 and "choices_offered" in proc.stderr
+        assert not log.exists() or not log.read_text(encoding="utf-8").strip()
+    # An omitted menu and a well-formed one stay valid without a pick.
+    for ok in (None, [], ["id-a", "Beta"]):
+        payload = _twins() if ok is None else _twins(choices_offered=ok)
+        assert _rubric.decision_fields(payload, verdict) == (None, False)
+        assert cli(payload).returncode == 0
+
+
+def test_cli_logs_only_a_validated_override_rejection() -> None:
+    # `Beta` outside the offered menu is an override on its own. Paired with a
+    # payload error it is that error the caller must fix: nothing is logged.
+    unoffered = {"pick": "Beta", "choices_offered": ["id-a", "id-b"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        env = {"TILTRANK_LOG_BASE": tmp}
+        for broken, needle in (
+            ({"timed_out": True}, "timed_out"),
+            ({"timed_out": "yes"}, "timed_out"),
+            ({"escalated": "true"}, "escalated"),
+            ({"escalated": 1}, "escalated"),
+            ({"abstained": True}, "abstained"),
+        ):
+            payload = _twins(**unoffered, **broken)
+            assert _rubric.is_override_attempt(payload, ranked(payload["choices"])) or (
+                "abstained" in broken
+            )
+            proc = cli(payload, "--log", str(log), env=env)
+            assert proc.returncode == 1 and needle in proc.stderr, (broken, proc.stderr)
+            assert "recorded: an override_attempt" not in proc.stderr, proc.stderr
+        assert not log.exists() or not log.read_text(encoding="utf-8").strip()
+        # The same pick in a clean payload is the one case that is recorded.
+        proc = cli(_twins(**unoffered), "--log", str(log), env=env)
+        assert proc.returncode == 1 and "recorded: an override_attempt" in proc.stderr
+        rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        assert [r["kind"] for r in rows] == ["override_attempt"], rows
+    # The typed error is what the CLI keys on; other errors are plain ValueError.
+    verdict = ranked(_twins()["choices"])
+    try:
+        _rubric.decision_fields(_twins(**unoffered), verdict)
+    except _rubric.OverrideAttempt:
+        pass
+    else:
+        raise AssertionError("an unoffered pick must raise OverrideAttempt")
+    for broken in ({"timed_out": True}, {"escalated": "true"}):
+        try:
+            _rubric.decision_fields(_twins(**unoffered, **broken), verdict)
+        except _rubric.OverrideAttempt as exc:
+            raise AssertionError(
+                f"{broken} is a payload error, not an override"
+            ) from exc
+        except ValueError:
+            pass
+
+
+def test_log_storage_failures_are_reported_not_claimed_as_recorded() -> None:
+    record = {"kind": "override_attempt", "pick": None}
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        # mkdir fails: the log's parent is a regular file.
+        (base / "blocker").write_text("x", encoding="utf-8")
+        raises(
+            lambda: _rubric._append_record(base / "blocker" / "sub" / "d.log", record),
+            containing="cannot create the log directory",
+        )
+        # write/close fails: the error says the row is not confirmed and does
+        # not claim the file is unchanged.
+        target = base / "d.log"
+
+        class _Failing:
+            def __init__(self, fd: int) -> None:
+                os.close(fd)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc) -> bool:
+                return False
+
+            def write(self, _text: str) -> int:
+                raise OSError(28, "No space left on device")
+
+        real = _rubric.os.fdopen
+        _rubric.os.fdopen = lambda fd, *a, **k: _Failing(fd)  # type: ignore[assignment]
+        try:
+            try:
+                _rubric._append_record(target, record)
+            except _rubric.LogPathError as exc:
+                text = str(exc)
+                assert "No space left on device" in text, text
+                assert "not confirmed as recorded" in text, text
+                assert "unchanged" not in text, text
+            else:
+                raise AssertionError("a failed write must raise LogPathError")
+        finally:
+            _rubric.os.fdopen = real  # type: ignore[assignment]
+        # CLI: a storage failure on the override path exits 1, prints no
+        # traceback and never prints the "recorded" line.
+        proc = cli(
+            _twins(pick="Beta", choices_offered=["id-a", "id-b"]),
+            "--log",
+            str(base / "blocker" / "sub" / "d.log"),
+            env={"TILTRANK_LOG_BASE": tmp},
+        )
+        assert proc.returncode == 1, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        assert "recorded: an override_attempt" not in proc.stderr, proc.stderr
+        assert "not confirmed as recorded" in proc.stderr, proc.stderr
+
+
+def test_log_rows_carry_the_ids_decision_state_resolved_against() -> None:
+    supplied = _twins(pick="Alpha", pick_id="id-a")
+    generated = {
+        "choices": [
+            choice("Alpha", fit_to_constraints=HIGH),
+            choice("Ａｌｐｈａ", fit_to_constraints=MID),
+        ],
+        "requirements": SOFT,
+        "pick": "Ａｌｐｈａ",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        old = os.environ.get("TILTRANK_LOG_BASE")
+        os.environ["TILTRANK_LOG_BASE"] = tmp
+        try:
+            log = Path(tmp) / "decisions.log"
+            for payload in (supplied, generated):
+                _rubric.append_log(log, payload, ranked(payload["choices"]))
+            rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        finally:
+            if old is None:
+                os.environ.pop("TILTRANK_LOG_BASE", None)
+            else:
+                os.environ["TILTRANK_LOG_BASE"] = old
+    assert [c["id"] for c in rows[0]["choices"]] == ["id-a", "id-b", "id-c"]
+    for row in rows:
+        by_id = {c["id"]: c["label"] for c in row["choices"]}
+        assert len(by_id) == len(row["choices"])  # twins keep distinct ids
+        state = row["decision_state"]
+        assert by_id[state["confirmed_id"]] == state["confirmed_pick"], row
+
+
+def test_pareto_dominance_validates_like_rank_choices() -> None:
+    good = [choice("A", fit_to_constraints=HIGH), choice("B")]
+    raises(
+        lambda: _rubric.pareto_dominance([dict(good[0], feasible="false"), good[1]]),
+        containing="'feasible' must be true or false",
+    )
+    raises(
+        lambda: _rubric.pareto_dominance([choice("A", fit_to_constraints=73), good[1]]),
+        containing="fit_to_constraints",
+    )
+    raises(
+        lambda: _rubric.pareto_dominance([{"label": "A", "scores": None}, good[1]]),
+        containing="'scores' must be an object",
+    )
+    # A null is a valid input that only blocks the claim.
+    blocked = _rubric.pareto_dominance(
+        [choice("A", precedent=None), choice("B", precedent=LOW)]
+    )
+    assert blocked["relations"] == [] and len(blocked["eligible_ids"]) == 2
+    assert len(_rubric.pareto_dominance(good)["relations"]) == 1
+
+
+def test_stability_breaks_draw_ties_like_the_ranking() -> None:
+    """A zero-weight strict gain ties utility; dominance, not the label, decides."""
+    w = {"fit_to_constraints": 0.5, "reversibility": 0.5, "precedent": 0.0}
+    dominator = {"fit_to_constraints": 60.0, "reversibility": 60.0, "precedent": 90.0}
+    dominated = {"fit_to_constraints": 60.0, "reversibility": 60.0, "precedent": 60.0}
+    cleaned = [("A", dominator), ("Z", dominated)]
+    old = _rubric.BAND_FLIP_PROB
+    _rubric.BAND_FLIP_PROB = 0.0
+    try:
+        survival = _rubric._stability(cleaned, w, "A", draws=200)
+    finally:
+        _rubric.BAND_FLIP_PROB = old
+    assert survival == 1.0, survival
+
+
 def run_all() -> None:
     tests = [
         v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)

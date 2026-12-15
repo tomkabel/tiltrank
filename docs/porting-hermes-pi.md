@@ -2,8 +2,8 @@
 
 Analysis of what `tiltrank` (repo: `tiltrank`, formerly
 `claude-select`) depends on, and how to build the equivalent for Hermes Agent
-(Nous Research) and pi (badlogic's pi-mono coding agent, v0.84.4, verified
-installed at `~/.pi`).
+(Nous Research) and pi (earendil-works/pi-mono coding agent, v1.7.0 — the
+version pinned and tested 2026-12-01, installed at `~/.pi`).
 
 > **Repository rename, 2026-09-21.** The repo directory, GitHub name, and the
 > README's clone/CI URLs moved from `claude-select` to `tiltrank`: the
@@ -522,3 +522,58 @@ and there was 1 unrelated `ESCALATION_WHEN_CONTESTED` (over-escalation).
   rubric.py and are untouched by any of this.
 - The headless "cannot observe a real ask" ceiling exists on **all three**
   harnesses; the decision-log ground-truth design already accounts for it.
+
+---
+
+## Capability table — optional MCP elicitation
+
+This capability table states what the skill may assume about a harness, and
+nothing more. tiltrank works through the harness's native ask tool; the skill
+does **not require MCP** on any harness, and no acceptance gate above depends
+on it.
+
+**Discovery is not enforcement.** Loading SKILL.md — whether by description
+trigger, `-s/--skills`, `--skill`, or a discovered skill dir — is discovery
+only. Hooks and tool pre-approval add observation and friction around calls;
+they are not an authorization layer. A discovered or loaded skill does not
+thereby gain permission to act, and hooks observe rather than grant or undo a
+consequential action. Normal harness confirmation still governs writes,
+deploys and messages.
+
+**Tested versions for every row below** (the versions the mapping table and the
+gates use): Claude Code 2.1.319, tested 2026-11-10 with `claude-sonnet-5-5`;
+Hermes 0.23, tested 2026-11-10 with `z-ai/glm-5.2` via OpenRouter; pi 1.7.0,
+tested 2026-12-01. A row not marked tested is **unverified** and is labelled so.
+
+| capability | Claude Code | Hermes | pi | evidence |
+|---|---|---|---|---|
+| native ask tool: recommended-first menu, `Other` row, free text | `AskUserQuestion` | `clarify` | the `tiltrank` extension tool, AskUserQuestion-shaped | tested on all three (mapping table above) |
+| headless ask observable by the eval | not observed | not observed | not observed | tested as a ceiling: ground truth is `$TILTRANK_LOG` |
+| MCP elicitation via `input_required` (2026-07-28, SEP-2322): the server returns an `InputRequiredResult` carrying an `elicitation/create` input request, and the client retries the original request with `inputResponses` | UNVERIFIED | UNVERIFIED | UNVERIFIED | no run has observed it |
+| elicitation result handling: `accept`, `decline`, `cancel` (returned in `inputResponses` on the retry) | UNVERIFIED | UNVERIFIED | UNVERIFIED | no run has observed it |
+| fallback when elicitation is unavailable | native ask | native ask | native ask | the only path actually exercised |
+
+The elicitation rows follow the 2026-07-28 MCP specification revision. Its
+elicitation change is SEP-2322, Multi Round-Trip Requests: the server no longer
+sends a separate server-to-client `elicitation/create` request. It returns an
+`input_required` result whose `inputRequests` carry the elicitation, and the
+client retries the original request with the user's answer in `inputResponses`.
+(SEP-2640 is the Skills extension, not an elicitation proposal.) The same
+revision drops the `initialize` handshake (SEP-2575): every request carries the
+client's capabilities in `_meta` (`io.modelcontextprotocol/clientCapabilities`),
+and a server must not put an `elicitation/create` into `inputRequests` unless
+that request declared `elicitation`. A harness is therefore *eligible* per
+request, not per session: the path is open only on a request whose declared
+capabilities include `elicitation`. This repo has tested no harness against it,
+so those cells are UNVERIFIED rather than assumed. `accept`, `decline` and `cancel` are three
+distinct outcomes and are never collapsed into "no answer": a declined or
+cancelled ask is an abstention and is logged as `pick: null`, exactly like a
+timeout.
+
+**Fallback, always available.** When a harness has no MCP elicitation — which
+is every harness tested here — the ask falls back to the harness's native ask
+tool, and to a plain text ask (the ranked list in the final message, then wait
+for the user) when no UI exists. If a future harness exposes elicitation, the
+rules do not change: the recommended option goes first, `Other` is a new
+candidate and not an instant pick, no numbers are shown, and the user's pick
+wins.

@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased — December roadmap phases 11–16]
+
+### Added
+- **Phase 11 measurement repairs (#39, #40).** Unrounded Wilson bound with inclusive equality; per-scheduled-attempt outcome rows, reconciliation and separate activation lower bound; escalation required-by-observed cross-tab and overlap-safe flag triage; recorded offline adapter-event suites; protocol vs held-out outcome controls.
+- **Phase 12 host contract and evidence (#41, #42).** Host-owned one-use receipt broker with append-only authority store, independent observer/reconciliation and advisory fallback; shared canonical Unicode matcher; isolated paired clean/challenged coverage pilot; bounded UTF-8 evidence-ingestion validation.
+- **Phase 13 adapter parity and install recovery (#43).** Decision-record states, opaque IDs and menu revisions; attempted-override rows; pi descriptions/tradeoffs, distinct Other, cancellation/timeout/UI-error/decline states, clarification without marker, multi-select IDs; install diagnostics with recovery and runtime/installer pins; optional MCP capability table.
+- **Phase 14 exact sensitivity and preference diagnostics (#44, #45).** Exact fixed-score weight intervals, substitution fixtures, Beta(8,40) vs uniform loss benchmark, Pareto dominance; worst-case-regret clarification, shared-shift stress, duplicate-criteria collapse and synthetic 2,000-decision shadow grid.
+- **Phase 15 calibration and preregistration (#46, #47).** Brier/reliability/selective/conformal/policy scaffolding, control comparison analysis, preregistration docs/JSON; human and blinded-review evidence marked UNVERIFIED.
+- **Phase 16 qualification gates (#48).** Independent/paired power references, per-host no-pooling release gate, cluster bootstrap, promotion/rollback/release checklist; live multi-host evidence marked UNVERIFIED/UNQUALIFIED.
+- **Frozen verifiers** `verification/phase11.py`–`phase16.py` and `verification/phase13_pi.mjs`, wired into CI and CLAUDE.md commands.
+
 ## [Unreleased]
 
 ### Added

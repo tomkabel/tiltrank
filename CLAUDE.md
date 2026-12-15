@@ -42,6 +42,13 @@ ruff format --check $S .github/scripts docs/demo   # formatting, CI pins ruff==0
 claude plugin validate .claude/skills      # SKILL.md frontmatter check (CI)
 cd extensions && npm ci && npx tsc --noEmit         # pi extension typecheck (CI)
 node --experimental-strip-types --test --test-force-exit extensions/tiltrank.test.ts  # extension + sanitiser parity
+python3 verification/phase11.py            # phase 11 measurement/attempt/adapter/outcome verifier
+python3 verification/phase12.py            # phase 12 host contract/canonical/isolated/evidence verifier
+python3 verification/phase13.py            # phase 13 decision record/adapters/install verifier
+node --experimental-strip-types verification/phase13_pi.mjs  # pi adapter verifier
+python3 verification/phase14.py            # phase 14 sensitivity/preferences/diagnostics verifier
+python3 verification/phase15.py            # phase 15 calibration/study verifier
+python3 verification/phase16.py            # phase 16 qualification/release verifier
 
 # single test: import the module and call the function
 cd $S && python3 -c "import test_rubric as t; t.test_custom_weights()"

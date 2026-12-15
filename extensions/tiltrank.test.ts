@@ -90,3 +90,79 @@ test("multiSelect returns only offered labels, and reports the rest as Other", {
 	const res = await run(ask(["A", "B", "C"], { multiSelect: true }), { select: never, input });
 	assert.deepEqual(payload(res), { timedOut: false, picks: ["B", "A"], other: ["Zed"] });
 });
+
+test("multiSelect row numbers select comma-bearing and duplicate labels", { timeout: 10_000 }, async () => {
+	const run = tool();
+	const options = [
+		{ label: "Fast, cheap", id: "fc" },
+		{ label: "Alpha", id: "a1" },
+		{ label: "Alpha ", id: "a2" },
+	];
+	let prompt = "";
+	const params = { questions: [{ question: "Which?", options, multiSelect: true, clarification: true }] };
+	const byNumber = await run(params, {
+		select: never,
+		input: async (q: string) => ((prompt = q), "3, 1"),
+	});
+	assert.match(prompt, /1\) Fast, cheap; 2\) Alpha; 3\) Alpha \(2\)/);
+	assert.deepEqual(payload(byNumber), {
+		timedOut: false,
+		picks: ["Alpha", "Fast, cheap"],
+		other: [],
+		pickIds: ["a2", "fc"],
+	});
+	// The comma-bearing label typed out is still the one option, not two Others.
+	const byText = await run(params, { select: never, input: async () => "Fast, cheap" });
+	assert.deepEqual(payload(byText), { timedOut: false, picks: ["Fast, cheap"], other: [], pickIds: ["fc"] });
+	// A shared label typed as text selects neither row; it is reported, not guessed.
+	const shared = await run(params, { select: never, input: async () => "Alpha, Zed" });
+	assert.deepEqual(payload(shared), {
+		timedOut: false,
+		picks: [],
+		other: ["Zed"],
+		ambiguous: ["Alpha"],
+		pickIds: [],
+	});
+	// The rendered ordinal row text resolves to its own row.
+	const ordinal = await run(params, { select: never, input: async () => "Alpha (2)" });
+	assert.deepEqual(payload(ordinal).pickIds, ["a2"]);
+});
+
+test("multiSelect compares long rendered rows untruncated", { timeout: 10_000 }, async () => {
+	const run = tool();
+	// Same 118-character label, different descriptions: each piece is within
+	// the render limit, but truncating the whole row again made them equal.
+	const long = "L".repeat(118);
+	const options = [
+		{ label: long, description: "first choice", id: "one" },
+		{ label: long, description: "second choice", id: "two" },
+	];
+	const params = { questions: [{ question: "Which?", options, multiSelect: true, clarification: true }] };
+	for (const [description, id] of [["first choice", "one"], ["second choice", "two"]]) {
+		const res = payload(await run(params, { select: never, input: async () => `${long} — ${description}` }));
+		assert.deepEqual(res.pickIds, [id]);
+		assert.equal(res.ambiguous, undefined);
+	}
+});
+
+test("multiSelect text naming one option by label and another by row is ambiguous", { timeout: 10_000 }, async () => {
+	const run = tool();
+	// Row 2 renders as "Alpha (2)"; option 3's own label is "Alpha (2)".
+	const options = [
+		{ label: "Alpha", id: "a1" },
+		{ label: "Alpha", id: "a2" },
+		{ label: "Alpha (2)", id: "a3" },
+	];
+	const params = { questions: [{ question: "Which?", options, multiSelect: true, clarification: true }] };
+	const res = payload(await run(params, { select: never, input: async () => "Alpha (2)" }));
+	assert.deepEqual(res.pickIds, []);
+	assert.deepEqual(res.ambiguous, ["Alpha (2)"]);
+	// Both readings agreeing still selects: option 3's own row text.
+	const agreed = payload(await run(params, { select: never, input: async () => "Alpha (2) (2)" }));
+	assert.deepEqual(agreed.pickIds, ["a3"]);
+	// Its row number is never ambiguous.
+	assert.deepEqual(payload(await run(params, { select: never, input: async () => "3" })).pickIds, ["a3"]);
+	// The Other row number selects nothing in a multi-select answer.
+	const otherRow = payload(await run(params, { select: never, input: async () => "4, 1" }));
+	assert.deepEqual(otherRow.pickIds, ["a1"]);
+});

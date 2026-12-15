@@ -29,7 +29,7 @@ rubric line in it is not real output.
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen?style=for-the-badge)](#requirements)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-skill-D97757?style=for-the-badge)](https://docs.claude.com/en/docs/claude-code/skills)
 [![Hermes Agent](https://img.shields.io/badge/Hermes%20Agent-skill-4B3B8F?style=for-the-badge)](https://hermes-agent.nousresearch.com/docs)
-[![pi](https://img.shields.io/badge/pi-extension-2D7D6E?style=for-the-badge)](https://github.com/badlogic/pi-mono)
+[![pi](https://img.shields.io/badge/pi-extension-2D7D6E?style=for-the-badge)](https://github.com/earendil-works/pi-mono)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-spec--compliant-8A2BE2?style=for-the-badge)](https://agentskills.io/)
 
 </div>
@@ -79,7 +79,22 @@ The same flags remove it. `-g` and `-a` are required: without them, `skills remo
 npx skills remove tiltrank -g -a claude-code hermes-agent pi -y
 ```
 
+Removal is scoped to what the installer wrote: the `tiltrank` copies it made
+in each harness's skills directory. Your own profile entries — other
+`skills.external_dirs` paths, other skills, and pi's `packages[]` list — are
+left unchanged. If you added `skills.external_dirs` or a `packages[]` entry by
+hand, that entry is yours to remove.
+
 Updates use the same global scope: `npx skills update -g`.
+
+**What this repo has actually exercised:** the global `npx skills add` and
+`npx skills remove` commands, and a live install/repeat/remove cycle, were
+**not** executed in this environment. That evidence is **UNVERIFIED**. The
+installer checks in `scripts/test_install_contract.py` (`apply_installer_action`,
+profile diagnostics and qualification) are deterministic profile-state contract
+tests: they model what a correct installer must do, not proof that a global
+install ran here. Run the documented commands yourself and read the CLI's
+lockfile before treating them as verified.
 
 That's the install. Then ask your agent to choose between some options:
 
@@ -142,9 +157,51 @@ resolve. Details: [`docs/porting-hermes-pi.md`](docs/porting-hermes-pi.md).
 
 ### Requirements
 
-- Python 3.10 or newer, standard library only. No packages, no virtualenv. CI
-  rejects any non-stdlib import.
-- Claude Code, Hermes Agent, or pi to show the menu.
+Runtime, needed for the rubric itself:
+
+- **Python 3.10 or newer, standard library only.** No packages, no
+  virtualenv, no `pip install`. CI rejects any import outside the stdlib
+  (`.github/scripts/stdlib_only.py`), so `rubric.py` runs on a bare 3.10.
+- An agent to show the menu: Claude Code, Hermes Agent, or pi. The script
+  prints JSON on its own, so a harness is needed for the ask step only.
+
+Optional, convenience only — the skill runs when neither is installed:
+
+| optional piece | what it adds | pinned |
+|---|---|---|
+| `npx skills` CLI (needs Node.js 22.20+) | one command installs the copies for all three harnesses and writes the CLI's own lockfile under `~/.agents/` | `skills@1.7.4`, tested 2026-11-01 |
+| pi extension (`extensions/tiltrank.ts`) | the `tiltrank` ask tool and `/panel` in pi | pi 1.7.0, tested 2026-12-01 |
+
+Pinning is the whole reason those dates are printed: `skills@1.7.4` was npm
+`latest` on 2026-11-01 and has no version flag of its own, so an unpinned
+`npx skills` can change flags under you. Set `DISABLE_TELEMETRY=1` to skip the
+CLI's usage report, and read `~/.agents/` before calling an install
+reproducible.
+
+### If the install is wrong
+
+Hermes loads `~/.hermes/skills/` before `skills.external_dirs`, so a copy left
+behind by an older install shadows the checkout; a configured directory that
+does not exist is skipped with no error; and pi's three-segment relative link
+is the only shape that resolves. Each break has a name:
+
+| issue | what it looks like | fix |
+|---|---|---|
+| stale Hermes copy | a `tiltrank` under `~/.hermes/skills/` whose `SKILL.md` differs from the checkout shadows `skills.external_dirs` | remove or update that copy; it is what loads |
+| duplicate discovery | a `tiltrank` under `~/.hermes/skills/` that matches the checkout **and** an `external_dirs` entry that also contains it | keep one source: remove the local copy |
+| missing directory | an `external_dirs` path that does not exist; nothing is loaded and nothing is reported | create it, or correct the entry by editing the list (not with `hermes config set`) |
+| broken Pi link | `~/.pi/agent/skills/tiltrank` points at a target that is missing | recreate it with `ln -sfn ../../../.agents/skills/tiltrank ~/.pi/agent/skills/tiltrank` |
+| missing extension | pi's `settings.json` `packages[]` is absent or names a path that does not exist, so `/panel` and the ask tool never register | from a clone, `pi install ./extensions` |
+
+`python3 .claude/skills/tiltrank/scripts/test_install_contract.py` carries
+these as a contract, and `docs/install-troubleshooting.md` shows how to run the
+diagnostic against a scratch profile before touching your own. Two facts it
+keeps apart: where the loaded skill *lives* and whether its bytes match this
+checkout (a digest over `SKILL.md` and `scripts/rubric.py`) is one question;
+whether the ask tool is available is another. A harness can load a stale skill
+with a working extension, or the reverse.
+
+When the pi binary is missing, the live check prints `skip` and takes no qualification credit: an absent binary proves nothing about the install, so it is neither a pass nor a failure. `TILTRANK_REQUIRE_PI=1` (what CI sets) turns the miss into a failure instead.
 
 ## How it decides
 

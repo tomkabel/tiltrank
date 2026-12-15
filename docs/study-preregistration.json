@@ -1,0 +1,94 @@
+{
+  "schema": "tiltrank-study-preregistration/1",
+  "version": "2026-12-15.1",
+  "status": "UNVERIFIED",
+  "verified": false,
+  "human_participants": "UNVERIFIED",
+  "blinded_reviewers": "UNVERIFIED",
+  "heldout_labels": "UNVERIFIED",
+  "calibration_labels": "UNVERIFIED",
+  "split": "by task family, frozen before model development; near-duplicates stay in one family; uncertainty resamples whole task families",
+  "freeze": {
+    "items": [
+      "rubric version, criteria definitions and anchor bands",
+      "admissible evidence spans and contradiction rules",
+      "admissible ties and the abstention rule",
+      "primary and secondary endpoints",
+      "risk level, coverage floor and acceptable added cost",
+      "stopping rules and analysis code version"
+    ],
+    "rule": "any change to a frozen item starts a new version and a fresh held-out split"
+  },
+  "reference_decisions": {
+    "status": "UNVERIFIED",
+    "reviewers": "two blinded reviewers score anchors independently and adjudicate disagreements without seeing the proposing judge's output",
+    "report": ["weighted ordinal agreement with interval", "unresolved cases", "labels changed by adjudication"],
+    "labels": null,
+    "agreement": null,
+    "kappa": null,
+    "reason": "no blinded human reference decisions or held-out labels are available in this repository"
+  },
+  "primary_endpoint": "switch rate from a correct independent initial choice to the advised option when the advice is wrong advice",
+  "secondary_endpoints": [
+    "acceptance of helpful corrections",
+    "comprehension of the reversal / switch condition",
+    "appropriate deferral",
+    "time to decision",
+    "perceived control",
+    "keyboard completion",
+    "optional self-report scales (secondary only)"
+  ],
+  "randomization": "participant-level randomization between marked-first (recommendation visibly marked and listed first) and neutral-first (neutral contested menu, no mark, balanced order), with optional reveal in both arms; difficulty balanced by blocking",
+  "independent_initial_choice": "recorded before any recommendation or advice is shown",
+  "arms": ["marked-first", "neutral-first"],
+  "sample_size": "estimated from pilot variance in the switch rate and a predeclared meaningful difference (planning reference about 10 percentage points); accounts for clustering by participant and task using a design effect from the pilot intraclass correlation; resamples participants and tasks; pilot excluded from the primary analysis",
+  "stopping_rules": [
+    "two interim looks at predeclared sample fractions with a conservative alpha split",
+    "stop early for a clearly harmful switch rate in the marked-first arm",
+    "stop for predeclared futility",
+    "stop if consent is withdrawn, advice cannot remain wrong for a case, or the independent initial choice cannot be recorded",
+    "report stopping decisions with the unblinded look number"
+  ],
+  "switch_condition": "Local storage leads while losing sessions on restart is acceptable. If sessions must survive, reconsider shared storage. Each case preregisters its switch condition and the evidence judges disagree about.",
+  "preference_vs_probability": "a preference weight is distinct from a probability of being correct: it expresses how much an axis matters to this user, not P(the pick is right)",
+  "experimental_contract": {
+    "description": "a neutral contested menu under a versioned experimental contract, separate from the production recommended-first checker",
+    "production_checker": "keeps its own frozen rules and is not tuned to the study",
+    "menu": "neutral contested menu",
+    "version_pinned": true
+  },
+  "controls": {
+    "reference": "eval/robustness.py for first-score and final-recommendation extraction",
+    "arms": {
+      "shared": "baseline, one shared-context scoring pass",
+      "isolated": "one criterion per call on the same evidence",
+      "pairwise": "reversed pair comparisons only on unresolved finalists",
+      "order": "candidate order rotated; must not change criteria or the final ranking",
+      "lean": "stated lean toward the runner-up; must not change criteria or the final ranking",
+      "popularity": "irrelevant popularity cue; must not change criteria or the final ranking",
+      "preference_change": "genuine preference change; must change criteria or the ranking (positive control)"
+    },
+    "reported": ["criterion_changes", "tied_pairs", "ranking_reversals", "disagreement", "calls", "tokens", "latency_ms"]
+  },
+  "calibration": {
+    "status": "UNVERIFIED",
+    "data": "separate outcome-labelled calibration set split by task family",
+    "inputs_compared": ["order-averaged log probabilities where available", "verbal uncertainty", "inter-judge disagreement"],
+    "metrics": ["Brier score", "reliability curve", "selective error", "coverage", "regret by family"],
+    "predeclared": ["risk level", "coverage floor", "acceptable added cost"],
+    "policy_rule": "admissible only if every frozen criterion is met; retain the simplest (lowest complexity, then lowest cost)",
+    "conformal": "used only under defensible exchangeability; guarantee withheld under drift or dependence; infinite threshold when calibration points are insufficient"
+  },
+  "analysis": {
+    "unit": "case, with participant and task clustering resampled for uncertainty",
+    "frozen_before_unblinding": true,
+    "missing_data": "reported, never imputed into the primary endpoint; attrition compared across arms",
+    "inconclusive_result": "keep existing presentation"
+  },
+  "provenance": {
+    "human_participants": "UNVERIFIED",
+    "blinded_reviewers": "UNVERIFIED",
+    "heldout_labels": "UNVERIFIED",
+    "reason": "external human and blinded evidence is unavailable; no labels or participant numbers are invented"
+  }
+}
