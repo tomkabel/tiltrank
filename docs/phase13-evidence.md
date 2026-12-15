@@ -1,0 +1,100 @@
+# Phase 13 evidence — decision record, adapter parity and installs
+
+Recorded for the Phase 13 outside-review findings (issue #43). This file records
+what was run offline. No live model, live hook or live host enforcement is
+claimed here.
+
+## Frozen verifiers
+
+The verifiers were treated as read-only. Their SHA-256 digests at the time of
+the final green run:
+
+| File | SHA-256 |
+|---|---|
+| `verification/phase13.py` | `5b1a0287888c3f111df818260d43383f2406c7d3593619d59d7d28fdad4c789b` |
+| `verification/phase13_pi.mjs` | `92b4083533576c496c7733f201a3f3f43fa28ad8dc8480a26c55fa54c9e3e759` |
+
+Recompute with `sha256sum verification/phase13.py verification/phase13_pi.mjs`,
+or `python3 -c "import hashlib,pathlib; [print(p, hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()) for p in ('verification/phase13.py','verification/phase13_pi.mjs')]"`.
+
+Results:
+
+- `python3 verification/phase13.py` → **7/7 passed**.
+- `node --experimental-strip-types verification/phase13_pi.mjs` → **all checks passed**.
+
+## Implementation summary
+
+- `rubric.append_override_attempt(path, payload, verdict) -> None` writes one
+  schema_version 2 JSONL row with `kind: "override_attempt"`, `pick: None`,
+  `timed_out: False` and `diverged: None`, carrying the same weights, choices,
+  question, requirements, verdict, `escalated` and `decision_state` fields as
+  `append_log`. It delegates state classification to `decision_state` and
+  refuses to write (`ValueError`, no row) unless `attempted_override` is set and
+  `confirmed_pick` is `None`. It handles both an excluded label and an excluded
+  opaque `pick_id` over id-assigned choices. Containment and append use
+  `resolve_log_path` plus `O_NOFOLLOW`, exactly as `append_log` does. Because the
+  caller supplies an explicit `Path` (a programmatic API, not the CLI's
+  attacker-controlled `--log` string), the containment base is anchored to that
+  log's own directory and the caller's `TILTRANK_LOG_BASE` is restored on every
+  path; symlink, suffix and regular-file checks remain in force. `append_log`
+  and `decision_fields` were not changed — the CLI's rejected-payload path still
+  writes nothing and `test_rubric.py` still reports 66 passing tests.
+- The pi extension's `multiSelect` branch keeps the exact no-id payload
+  `{timedOut: false, picks, other}` and, when options carry ids, adds a `pickIds`
+  array aligned with `picks` (first matching option id wins when two labels
+  normalise to the same text). It echoes a supplied question `revision` on the
+  narrowing result just as it already did on single-select and free-text
+  answers. Sanitisation, marker stripping, `other` handling and all failure
+  replies are unchanged.
+- Documentation truthfulness: `docs/adapter-parity.md` no longer claims a pick
+  is bound to its menu revision. It now says adapters record and echo
+  `revision`, `decision_state` retains `menu_revision` and `choices_offered` for
+  a downstream consumer or host broker to compare, and the record layer itself
+  does not enforce a current server revision (the host broker enforces integer
+  revision grants). It documents `append_override_attempt` as a separate row for
+  excluded/never-offered attempts, and states that skill discovery is separate
+  from hook enforcement: hooks add observation, not authorization. The same
+  discovery/enforcement note appears in `docs/porting-hermes-pi.md`. Stale pi
+  references were corrected to `earendil-works/pi-mono` and v1.7.0 (pinned,
+  tested 2026-12-01) in the README badge, the porting doc's opening line and the
+  extension's header comment. All capability-table verifier terms and install
+  pins were preserved.
+
+## Mutation-tested checks
+
+Each mutation was applied to the implementation only, the corresponding frozen
+verifier was run, and the original bytes were restored. The script then
+re-ran both verifiers on the restored tree.
+
+| Mutation | Expected | Observed |
+|---|---|---|
+| override row `kind` changed to `decision` | verifier red | **RED** — `13a log states/legacy` assertion |
+| override row `pick` promoted to the attempted label | verifier red | **RED** — `13a log states/legacy` assertion |
+| multiSelect `pickIds` omitted | verifier red | **RED** — `picks`/`pickIds` deep-equal assertion |
+| multiSelect `revision` echo removed | verifier red | **RED** — `revision` equality assertion |
+| restored tree | verifier green | **GREEN** — 7/7 and all checks passed |
+
+These show the new checks are live against the implementation and are not
+vacuously green.
+
+## Other gates run
+
+All passed: `test_rubric.py` (66 tests), `check_trace.py` (109/109 fixture
+checks), `test_skill_contract.py` (15), `test_install_contract.py`,
+`docs/demo/test_demo_contract.py` (5), `stdlib_only.py`,
+`test_stdlib_only.py` (8 bad shapes reported), `ruff check --select
+E4,E7,E9,F` and `ruff format --check`, `claude plugin validate .claude/skills`,
+`tsc --noEmit`, `node --test extensions/tiltrank.test.ts` (5/5), and the frozen
+phase 11 (18/18), phase 12 (8/8) and phase 14 (8/8) verifiers.
+
+## What is not verified / pending
+
+- **CI wiring is pending final integration.** The workflow was not edited as
+  part of this slice; adding phase 13 to CI is left to the final integration
+  step. The green results above are from local runs only.
+- No live model, live hook, live MCP elicitation or live host-broker enforcement
+  was exercised. The revision statement in `adapter-parity.md` is a record-layer
+  description; actual revision-grant enforcement belongs to the host broker and
+  is covered by its own phase 12 contract tests, not by a live host here.
+- The override-attempt row is an operator convenience, not a tamper-evident
+  receipt — anyone able to write the log can rewrite it.

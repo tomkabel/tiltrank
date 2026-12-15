@@ -1,5 +1,5 @@
 /**
- * tiltrank extension for pi (badlogic's pi-mono coding agent).
+ * tiltrank extension for pi (earendil-works/pi-mono coding agent).
  *
  * Provides the interactive ask surface the tiltrank skill needs:
  *
@@ -34,6 +34,10 @@ const MAX_TIMEOUT_MS = 3_600_000; // setTimeout overflows past 2**31-1 and fires
 const MAX_LABEL_LEN = 120;
 const RECOMMENDED = "(Recommended)";
 const OTHER = "Other (type your own)";
+// Used only when a real candidate's rendered row collides with OTHER: that
+// candidate is an ordinary option with its own id, while this row opens the
+// free-text input.
+const OTHER_SENTINEL = "Other (write your own answer)";
 // Mirrors rubric.py sanitise_label. Scoring stays in the script; this only
 // stops a label or an Other answer from carrying newlines or bidi into the
 // next prompt before that re-score.
@@ -66,6 +70,7 @@ function error(message: string) {
 
 interface OptionItem {
 	label: string;
+	id?: string;
 	description?: string;
 }
 
@@ -73,11 +78,42 @@ interface QuestionItem {
 	question: string;
 	options: OptionItem[];
 	multiSelect?: boolean;
+	revision?: string;
+	clarification?: boolean;
 }
 
-function renderOptions(labels: string[]): string[] {
-	// First option = recommended (position is the marker; we make it visible).
-	return labels.map((label, i) => (i === 0 ? `${RECOMMENDED} ${label}` : label));
+interface RenderedRow {
+	text: string;
+	/** Index into options[], or null for the free-text Other sentinel. */
+	index: number | null;
+}
+
+function descriptionText(raw: unknown): string {
+	return typeof raw === "string" ? sanitiseLabel(raw) : "";
+}
+
+function renderRows(question: QuestionItem): RenderedRow[] {
+	const rows: RenderedRow[] = [];
+	const used = new Set<string>();
+	question.options.forEach((option, index) => {
+		const label = bareLabel(option.label);
+		const description = descriptionText(option.description);
+		const marker = question.clarification ? "" : index === 0 ? `${RECOMMENDED} ` : "";
+		let text = `${marker}${label}`;
+		if (description) text += ` — ${description}`;
+		// The select widget receives strings only, so duplicate rows after
+		// normalisation get a visible ordinal. The row still maps back to the
+		// exact option, and the returned pick stays the bare sanitised label.
+		let ordinal = 2;
+		while (used.has(text)) text = `${text} (${ordinal++})`;
+		used.add(text);
+		rows.push({ text, index });
+	});
+	let sentinel = used.has(OTHER) ? OTHER_SENTINEL : OTHER;
+	let ordinal = 2;
+	while (used.has(sentinel)) sentinel = `${OTHER_SENTINEL} (${ordinal++})`;
+	rows.push({ text: sentinel, index: null });
+	return rows;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -98,6 +134,11 @@ export default function (pi: ExtensionAPI) {
 					options: Type.Array(
 						Type.Object({
 							label: Type.String({ description: "Short option label, no numbers" }),
+							id: Type.Optional(
+								Type.String({
+									description: "Opaque option id from the rubric; returned as pickId",
+								}),
+							),
 							description: Type.Optional(
 								Type.String({
 									description: "Band + one real tradeoff clause. No numbers.",
@@ -107,6 +148,16 @@ export default function (pi: ExtensionAPI) {
 						{ maxItems: 4 },
 					),
 					multiSelect: Type.Optional(Type.Boolean()),
+					revision: Type.Optional(
+						Type.String({
+							description: "Menu revision this ask was rendered from; echoed as revision",
+						}),
+					),
+					clarification: Type.Optional(
+						Type.Boolean({
+							description: "Clarifying question: no (Recommended) marker on any row",
+						}),
+					),
 				}),
 				{ maxItems: 1 },
 			),
@@ -124,10 +175,19 @@ export default function (pi: ExtensionAPI) {
 			if (q.options.length === 0) return error("at least one option required");
 
 			const offered = q.options.map((o) => bareLabel(o.label));
-			if (offered.some((l) => l === "") || new Set(offered).size !== offered.length) {
-				return error("option labels must be non-empty and distinct");
+			if (offered.some((l) => l === "")) {
+				return error("option labels must be non-empty");
 			}
-			const labels = renderOptions(offered);
+
+			// A parent abort that already happened never becomes a timeout.
+			if (signal?.aborted) {
+				return reply({
+					timedOut: false,
+					cancelled: true,
+					reason: "parent_abort",
+					pick: null,
+				});
+			}
 
 			// One deadline for the whole ask, including the Other free-text step:
 			// a second prompt without it could block the agent forever.
@@ -135,16 +195,56 @@ export default function (pi: ExtensionAPI) {
 			// host (or test runner) with nothing else pending exits before it fires.
 			const timer = new AbortController();
 			const handle = setTimeout(() => timer.abort(), timeoutMs);
-			const deadline = AbortSignal.any([timer.signal, ...(signal ? [signal] : [])]);
-			const prompt = async (fn: () => Promise<string | undefined>) => {
+			const deadline = signal
+				? AbortSignal.any([timer.signal, signal])
+				: timer.signal;
+
+			type Attempt<T> = { ok: true; value: T | undefined } | { ok: false };
+			// Race the dialog against the deadline even if the UI ignores the
+			// signal: no prompt is allowed to leave a hanging promise behind.
+			const attempt = async <T,>(
+				fn: () => Promise<T | undefined>,
+			): Promise<Attempt<T>> => {
 				try {
-					return await fn();
+					const value = await Promise.race([
+						fn(),
+						new Promise<undefined>((resolve) => {
+							if (deadline.aborted) resolve(undefined);
+							else
+								deadline.addEventListener("abort", () => resolve(undefined), {
+									once: true,
+								});
+						}),
+					]);
+					return { ok: true, value };
 				} catch {
-					return undefined;
+					return { ok: false };
 				}
 			};
-			const expired = () => (deadline.aborted ? reply({ timedOut: true, pick: null }) : undefined);
-			const cancelled = () => reply({ timedOut: false, cancelled: true, pick: null });
+			const abortReply = () =>
+				reply({
+					timedOut: false,
+					cancelled: true,
+					reason: "parent_abort",
+					pick: null,
+				});
+			const expiredReply = () => reply({ timedOut: true, pick: null });
+			const declinedReply = () =>
+				reply({
+					timedOut: false,
+					cancelled: true,
+					reason: "declined",
+					pick: null,
+				});
+			const uiErrorReply = () =>
+				reply({ timedOut: false, error: true, reason: "ui_error", pick: null });
+			/** Parent abort, expiry and a thrown UI error are distinct outcomes. */
+			const settled = (result: Attempt<unknown>) => {
+				if (signal?.aborted) return abortReply();
+				if (timer.signal.aborted) return expiredReply();
+				if (!result.ok) return uiErrorReply();
+				return undefined;
+			};
 
 			try {
 				if (q.multiSelect) {
@@ -152,35 +252,88 @@ export default function (pi: ExtensionAPI) {
 					// free-text ask naming the options. Split the answer back into
 					// offered labels and Other text, so an unscored name is never
 					// returned as if it had been on the menu.
-					const raw = await prompt(() =>
-						ctx.ui.input(`${q.question} — pick any of: ${labels.join("; ")} (comma-separated)`, "your picks", {
-							signal: deadline,
-						}),
+					const raw = await attempt(() =>
+						ctx.ui.input(
+							`${q.question} — pick any of: ${offered.join("; ")} (comma-separated)`,
+							"your picks",
+							{ signal: deadline },
+						),
 					);
-					const timedOut = expired();
-					if (timedOut) return timedOut;
-					const parts = (raw ?? "").split(",").map(bareLabel).filter(Boolean);
-					if (parts.length === 0) return cancelled();
+					const early = settled(raw);
+					if (early) return early;
+					if (!raw.ok || raw.value === undefined) return declinedReply();
+					const parts = raw.value.split(",").map(bareLabel).filter(Boolean);
+					if (parts.length === 0) return declinedReply();
 					const picks = [...new Set(parts.filter((p) => offered.includes(p)))];
 					const other = [...new Set(parts.filter((p) => !offered.includes(p)))];
-					return reply({ timedOut: false, picks, other });
+					// Without ids this is exactly {timedOut, picks, other}; with ids,
+					// add a pickIds array aligned with picks (first matching id wins
+					// when two labels normalise to the same text). Echo the menu
+					// revision so the record can be compared with the offered menu.
+					const body: Record<string, unknown> = { timedOut: false, picks, other };
+					const idByLabel = new Map<string, string>();
+					for (const o of q.options) {
+						if (
+							typeof o.id === "string" &&
+							o.id.trim() &&
+							!idByLabel.has(bareLabel(o.label))
+						) {
+							idByLabel.set(bareLabel(o.label), o.id);
+						}
+					}
+					if (idByLabel.size > 0) {
+						body.pickIds = picks.map((p) => idByLabel.get(p) ?? null);
+					}
+					if (typeof q.revision === "string") body.revision = q.revision;
+					return reply(body);
 				}
 
-				const choice = await prompt(() => ctx.ui.select(q.question, [...labels, OTHER], { signal: deadline }));
-				const timedOut = expired();
-				if (timedOut) return timedOut;
-				if (!choice) return cancelled(); // Esc: same honest shape as a timeout
+				const rows = renderRows(q);
+				const choice = await attempt(() =>
+					ctx.ui.select(
+						q.question,
+						rows.map((r) => r.text),
+						{ signal: deadline },
+					),
+				);
+				const early = settled(choice);
+				if (early) return early;
+				// Esc, a dismissed dialog and any missing response are a decline,
+				// never consent and never an expiry.
+				if (!choice.ok || choice.value === undefined) return declinedReply();
+				const row = rows.find((r) => r.text === choice.value);
+				if (!row) return declinedReply();
 
-				if (choice === OTHER) {
-					const own = await prompt(() => ctx.ui.input("Your own choice:", "free text", { signal: deadline }));
-					const late = expired();
+				if (row.index === null) {
+					const own = await attempt(() =>
+						ctx.ui.input("Your own choice:", "free text", { signal: deadline }),
+					);
+					const late = settled(own);
 					if (late) return late;
-					const ownLabel = sanitiseLabel(own ?? "");
-					if (ownLabel === "") return cancelled();
-					return reply({ timedOut: false, pick: ownLabel, source: "other" });
+					if (!own.ok || own.value === undefined) return declinedReply();
+					const ownLabel = sanitiseLabel(own.value);
+					if (ownLabel === "") return declinedReply();
+					const body: Record<string, unknown> = {
+						timedOut: false,
+						pick: ownLabel,
+						source: "other",
+					};
+					if (typeof q.revision === "string") body.revision = q.revision;
+					return reply(body);
 				}
 
-				return reply({ timedOut: false, pick: bareLabel(choice) });
+				// A candidate literally named Other is an ordinary row with its
+				// own id; only the sentinel row above opens free-text input.
+				const option = q.options[row.index];
+				const body: Record<string, unknown> = {
+					timedOut: false,
+					pick: bareLabel(option.label),
+				};
+				if (typeof option.id === "string" && option.id.trim()) {
+					body.pickId = option.id;
+				}
+				if (typeof q.revision === "string") body.revision = q.revision;
+				return reply(body);
 			} finally {
 				clearTimeout(handle);
 			}

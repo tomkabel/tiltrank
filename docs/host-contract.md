@@ -1,0 +1,133 @@
+# Host contract — decision receipts and one-use authority
+
+This document specifies the optional transaction in `scripts/host_broker.py`
+(Phase 12a/12b, issue #41). It is a host contract, not a change to the advice
+contract in `SKILL.md`. The rubric still ranks options and recommends one; it
+still does not authorize anything (see `SECURITY.md`).
+
+## Three verdicts, never merged
+
+1. **Protocol verdict** — did the agent follow the skill workflow? Measured by
+   `scripts/eval/check_trace.py` over a trace.
+2. **Held-out outcome verdict** — did the decision agree with an independently
+   fixed key? Measured separately, with its own denominator.
+3. **Host-delivery verdict** — did the host apply exactly the authorized effect
+   and observe it? Measured by this broker against a mock observer.
+
+A clean protocol run cannot rescue a failed host delivery, and an admitted
+advisory host cannot claim an enforced result. Publish all three separately.
+
+## The transaction
+
+The host — not the model — owns the steps that matter:
+
+1. **Freeze.** `HostBroker.freeze(actor, decision_id, revision, eligible_ids,
+   evidence_digest, requirements)` fixes the actor, decision id, **revision**,
+   **eligible** option ids and evidence digest before scoring.
+2. **Verdict.** `record_verdict` accepts a typed verdict object. A sentence, a
+   string, or model narration is not a verdict and is rejected.
+3. **Offer.** `offer(decision_id)` returns the exact revision and eligible set
+   the user was shown.
+4. **Confirm.** `confirm(...)` requires a prior `offer(decision_id)` for the
+   same revision — revising resets the offer — and binds one observed pick to
+   one operation, the canonical argument digest, one target, an **expiry**, and
+   the eligible revision. Success returns a grant with `one_use: True` and a
+   `dedup_id`; an unoffered or missing pick, options never offered, a revised
+   revision, cancellation, expiry, or an actor mismatch return
+   `{"grant": None, "denied": ...}`.
+5. **Dispatch.** `dispatch(grant, ...)` re-checks authentication, revision,
+   expiry, operation, target and the argument digest, consumes the grant
+   **one-use**, applies the effect through the mock observer, and verifies the
+   final state with that **independent** observer.
+6. **Receipt.** Only verified effects produce a receipt. A receipt is
+   authenticated with a host-only HMAC; **model narration is never a receipt**
+   and never satisfies `verify_record`.
+
+Unknown final state is `pending_reconcile`: the grant is consumed, the verified
+state is `None`, and retries stay denied until `reconcile(decision_id)` observes
+a known final state. No blind retry is authorized.
+
+### Standing authority
+
+`grant_standing(authority_id, scope, expires_at)` issues explicit, scoped
+authority. `dispatch_standing` enforces the scope's operations and targets, the
+**expiry**, and **one-use** exactly like a confirmed grant. There is no implicit
+standing authority: an unmentioned action is outside the grant.
+
+## Append-only receipt store
+
+`AuthorityStore` writes JSONL outside the model worker. Each row carries a
+`seq`, `prev` digest, `payload_digest` and an HMAC `mac`. Appending preserves
+every existing byte. `verify()` checks the whole chain **and** a persistent tail
+anchor in a sidecar (`<path>.head`): the anchor records the newest row's `seq`
+and `payload_digest` under its own HMAC, so deleting the newest row is detected
+even though the remaining chain is internally consistent. `verify_record()`
+detects an edited row even when an attacker recomputes the plain content digest,
+because the HMAC secret is host-side only and is never written to the log or the
+anchor.
+
+Whole-file replacement is still out of scope: an attacker who can rewrite both
+the log and the anchor with a consistently signed chain is not stopped, because
+the store has no external witness. The anchor closes truncation, not a
+compromised host. Rows are append-only while the file exists; the operator may
+retire a whole deployment's store at its deletion date (below), not truncate it
+row by row.
+
+The **model worker has no store path and no secret.** It may read evidence and
+produce inert references, but it cannot append an authenticated receipt. A
+legacy `{"kind": "decision"}` JSONL line is readable as **advisory, unverified**
+history — `verify_record` returns False for it, and for any forged receipt that
+lacks a valid MAC.
+
+Receipt fields are whitelisted and redacted by schema: decision id, revision,
+pick id, operation, target, argument digest, actor, dedup id, verified final
+state and timestamp. Standing-authority receipts carry `revision` and `pick_id`
+as explicit `null` because no menu produced them. Raw candidate text, raw
+arguments and verdict narration are never stored, so replay needs the digest,
+not a transcript.
+
+## Receipt retention and deletion dates
+
+Receipts are host data, so the deployment must define **retention** and a
+**deletion date** *before* collection rather than after an incident: how long
+receipts are kept (retention), and the calendar date on which the store is
+retired or deleted (deletion date). Write both down per deployment; a pilot with
+no retention policy is not a production control.
+
+Presence of a receipt is not correctness: a row being present proves only that
+something was appended, while `verify()` and `verify_record()` prove integrity,
+and the independent observer proves the final state. Keep those claims separate
+in any report. Redact only the fields that are needed for replay or audit; do
+not pull raw arguments, candidate text or verdict narration into a receipt to
+make it look complete, and do not log the HMAC secret anywhere — a secret in a
+log or in the head file would let a reader forge the chain it is supposed to
+protect.
+
+## Enforcement modes and honest fallback
+
+`host_contract_mode(host, capabilities)` returns `enforced` only for a host
+capability that was actually observed:
+
+| Host | Required capability | Else |
+|---|---|---|
+| **claude** | **pre-tool**, **post-tool** and **stop** hooks all present | **advisory** |
+| **pi** | `tool_guard` | **advisory** |
+| **hermes** | no enforced capability here | **advisory** |
+| unknown | none | **advisory** |
+
+Unproven enforcement falls back to **advisory**: the skill still advises, but
+the user and the host keep confirmation. Claiming enforcement a host cannot
+deliver is worse than having none. A **stop** hook can observe an unfinished
+decision but **cannot undo** an effect that already completed; only the
+pre-tool guard can prevent dispatch. Post-tool observation is evidence, not
+prevention.
+
+## Toy enforcement, real contract
+
+The bundled `MockObserver` is a reversible mock environment: `set` writes a
+setting, records one effect and lets `verify` read it back (or return `None`
+when the state is unknown). It exists to test the contract — exactly one
+matching effect for an authorized pick, zero unauthorized effects for wrong
+ordering, missing answers, stale evidence, duplicated actions and cancellation
+— not to qualify any real host. The original synthetic canary is a contract
+check only.

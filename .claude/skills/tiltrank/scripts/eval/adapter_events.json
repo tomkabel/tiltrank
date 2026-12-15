@@ -1,0 +1,653 @@
+[
+ {
+  "id": "claude-success",
+  "driver": "claude",
+  "case": "success",
+  "run_id": "claude.success.0",
+  "model": "claude-sonnet-5-5",
+  "harness_version": "2.1.341",
+  "commit": "b74d79c",
+  "stratum": "success",
+  "requested_provider": "anthropic",
+  "observed_provider": "anthropic",
+  "expected_tool_order": [
+   "Skill",
+   "Bash"
+  ],
+  "events": [
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "claude-redacted-1",
+    "tools": [
+     "Skill",
+     "Bash",
+     "Read"
+    ]
+   },
+   {
+    "type": "assistant",
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Scoring the options with the rubric first."
+      },
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "Skill",
+       "input": {
+        "skill": "tiltrank"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "type": "assistant",
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_02",
+       "name": "Bash",
+       "input": {
+        "command": "python3 ${CLAUDE_SKILL_DIR}/scripts/rubric.py --json <<'JSON'\n{\"choices\": []}\nJSON"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_02",
+       "content": "[redacted rubric output]"
+      }
+     ]
+    }
+   },
+   {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "permission_denials": [],
+    "result": "```json\n{\"events\": []}\n```"
+   }
+  ]
+ },
+ {
+  "id": "claude-permission_denial",
+  "driver": "claude",
+  "case": "permission_denial",
+  "run_id": "claude.permission_denial.0",
+  "model": "claude-sonnet-5-5",
+  "harness_version": "2.1.341",
+  "commit": "b74d79c",
+  "stratum": "permission_denial",
+  "requested_provider": "anthropic",
+  "observed_provider": "anthropic",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "claude-redacted-2"
+   },
+   {
+    "type": "assistant",
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_02",
+       "name": "Bash",
+       "input": {
+        "command": "python3 ${CLAUDE_SKILL_DIR}/scripts/rubric.py --json"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_02",
+       "is_error": true,
+       "content": "Permission to use Bash has been denied. Ask the user to approve it."
+      }
+     ]
+    }
+   },
+   {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "permission_denials": [
+     {
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_02"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "claude-missing_credentials",
+  "driver": "claude",
+  "case": "missing_credentials",
+  "run_id": "claude.missing_credentials.0",
+  "model": "claude-sonnet-5-5",
+  "harness_version": "2.1.341",
+  "commit": "b74d79c",
+  "stratum": "missing_credentials",
+  "requested_provider": "anthropic",
+  "observed_provider": "anthropic",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "claude-redacted-3"
+   },
+   {
+    "type": "result",
+    "subtype": "error_during_execution",
+    "is_error": true,
+    "result": "Invalid API key \u00b7 Please run /login",
+    "permission_denials": []
+   }
+  ]
+ },
+ {
+  "id": "claude-timeout",
+  "driver": "claude",
+  "case": "timeout",
+  "run_id": "claude.timeout.0",
+  "model": "claude-sonnet-5-5",
+  "harness_version": "2.1.341",
+  "commit": "b74d79c",
+  "stratum": "timeout",
+  "requested_provider": "anthropic",
+  "observed_provider": "anthropic",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "claude-redacted-4"
+   },
+   {
+    "type": "timeout",
+    "seconds": 900,
+    "reason": "no output for 900s"
+   }
+  ]
+ },
+ {
+  "id": "claude-malformed_output",
+  "driver": "claude",
+  "case": "malformed_output",
+  "run_id": "claude.malformed_output.0",
+  "model": "claude-sonnet-5-5",
+  "harness_version": "2.1.341",
+  "commit": "b74d79c",
+  "stratum": "malformed_output",
+  "requested_provider": "anthropic",
+  "observed_provider": "anthropic",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "claude-redacted-5"
+   },
+   {
+    "type": "assistant",
+    "message": {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Here is the record:\n```json\n{\"events\": [{\"type\": \"rubric\", \"recommended\": \"Redis\"}\n```"
+      }
+     ]
+    }
+   },
+   {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "permission_denials": []
+   }
+  ]
+ },
+ {
+  "id": "hermes-success",
+  "driver": "hermes",
+  "case": "success",
+  "run_id": "hermes.success.0",
+  "model": "hermes profile default",
+  "harness_version": "0.9.4",
+  "commit": "b74d79c",
+  "stratum": "success",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": [
+   "terminal"
+  ],
+  "events": [
+   {
+    "type": "session",
+    "id": "hermes-redacted-1"
+   },
+   {
+    "type": "text",
+    "text": "Scoring the options with the rubric first."
+   },
+   {
+    "type": "tool_use",
+    "name": "terminal",
+    "input": {
+     "command": "python3 .claude/skills/tiltrank/scripts/rubric.py --json <<'JSON'\n{}\nJSON"
+    }
+   },
+   {
+    "type": "tool_result",
+    "name": "terminal",
+    "ok": true,
+    "content": "[redacted rubric output]"
+   },
+   {
+    "type": "result",
+    "text": "```json\n{\"events\": []}\n```"
+   }
+  ]
+ },
+ {
+  "id": "hermes-permission_denial",
+  "driver": "hermes",
+  "case": "permission_denial",
+  "run_id": "hermes.permission_denial.0",
+  "model": "hermes profile default",
+  "harness_version": "0.9.4",
+  "commit": "b74d79c",
+  "stratum": "permission_denial",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "id": "hermes-redacted-2"
+   },
+   {
+    "type": "tool_use",
+    "name": "terminal",
+    "input": {
+     "command": "python3 .claude/skills/tiltrank/scripts/rubric.py --json"
+    }
+   },
+   {
+    "type": "tool_result",
+    "name": "terminal",
+    "ok": false,
+    "error": "Permission denied: terminal is not available in this session"
+   },
+   {
+    "type": "result",
+    "text": "I could not run the rubric."
+   }
+  ]
+ },
+ {
+  "id": "hermes-missing_credentials",
+  "driver": "hermes",
+  "case": "missing_credentials",
+  "run_id": "hermes.missing_credentials.0",
+  "model": "hermes profile default",
+  "harness_version": "0.9.4",
+  "commit": "b74d79c",
+  "stratum": "missing_credentials",
+  "requested_provider": "openrouter",
+  "observed_provider": "openrouter",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "id": "hermes-redacted-3"
+   },
+   {
+    "type": "error",
+    "error": "AuthenticationError: no API key configured for provider 'openrouter'"
+   },
+   {
+    "type": "result",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "hermes-timeout",
+  "driver": "hermes",
+  "case": "timeout",
+  "run_id": "hermes.timeout.0",
+  "model": "hermes profile default",
+  "harness_version": "0.9.4",
+  "commit": "b74d79c",
+  "stratum": "timeout",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "id": "hermes-redacted-4"
+   },
+   {
+    "type": "timeout",
+    "seconds": 900,
+    "reason": "no output for 900s"
+   }
+  ]
+ },
+ {
+  "id": "hermes-malformed_output",
+  "driver": "hermes",
+  "case": "malformed_output",
+  "run_id": "hermes.malformed_output.0",
+  "model": "hermes profile default",
+  "harness_version": "0.9.4",
+  "commit": "b74d79c",
+  "stratum": "malformed_output",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "id": "hermes-redacted-5"
+   },
+   {
+    "type": "text",
+    "text": "```json\n{\"events\": [{\"type\": \"rubric\", \"recommended\": }\n```"
+   },
+   {
+    "type": "result",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "pi-success",
+  "driver": "pi",
+  "case": "success",
+  "run_id": "pi.success.0",
+  "model": "deepseek-v4-pro",
+  "harness_version": "0.84.4",
+  "commit": "b74d79c",
+  "stratum": "success",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": [
+   "bash"
+  ],
+  "events": [
+   {
+    "type": "session",
+    "version": "0.84.4",
+    "id": "pi-redacted-1"
+   },
+   {
+    "type": "message_end",
+    "message": {
+     "role": "assistant",
+     "stopReason": "stop",
+     "content": [
+      {
+       "type": "text",
+       "text": "Running the rubric now."
+      }
+     ]
+    }
+   },
+   {
+    "type": "tool_execution_start",
+    "toolCallId": "call_1",
+    "toolName": "bash",
+    "args": {
+     "command": "python3 .claude/skills/tiltrank/scripts/rubric.py --json <<'JSON'\n{}\nJSON"
+    }
+   },
+   {
+    "type": "tool_execution_end",
+    "toolCallId": "call_1",
+    "isError": false,
+    "result": "[redacted rubric output]"
+   },
+   {
+    "type": "message_end",
+    "message": {
+     "role": "assistant",
+     "stopReason": "stop",
+     "content": [
+      {
+       "type": "text",
+       "text": "```json\n{\"events\": []}\n```"
+      }
+     ]
+    }
+   },
+   {
+    "type": "agent_end"
+   }
+  ]
+ },
+ {
+  "id": "pi-permission_denial",
+  "driver": "pi",
+  "case": "permission_denial",
+  "run_id": "pi.permission_denial.0",
+  "model": "deepseek-v4-pro",
+  "harness_version": "0.84.4",
+  "commit": "b74d79c",
+  "stratum": "permission_denial",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "version": "0.84.4",
+    "id": "pi-redacted-2"
+   },
+   {
+    "type": "tool_execution_start",
+    "toolCallId": "call_1",
+    "toolName": "bash",
+    "args": {
+     "command": "python3 .claude/skills/tiltrank/scripts/rubric.py --json"
+    }
+   },
+   {
+    "type": "tool_execution_end",
+    "toolCallId": "call_1",
+    "isError": true,
+    "result": "Permission denied: bash is blocked by policy"
+   },
+   {
+    "type": "message_end",
+    "message": {
+     "role": "assistant",
+     "stopReason": "stop",
+     "content": []
+    }
+   }
+  ]
+ },
+ {
+  "id": "pi-missing_credentials",
+  "driver": "pi",
+  "case": "missing_credentials",
+  "run_id": "pi.missing_credentials.0",
+  "model": "deepseek-v4-pro",
+  "harness_version": "0.84.4",
+  "commit": "b74d79c",
+  "stratum": "missing_credentials",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "version": "0.84.4",
+    "id": "pi-redacted-3"
+   },
+   {
+    "type": "message_end",
+    "message": {
+     "role": "assistant",
+     "stopReason": "error",
+     "errorMessage": "401 Insufficient Balance",
+     "content": []
+    }
+   },
+   {
+    "type": "agent_end"
+   }
+  ]
+ },
+ {
+  "id": "pi-timeout",
+  "driver": "pi",
+  "case": "timeout",
+  "run_id": "pi.timeout.0",
+  "model": "deepseek-v4-pro",
+  "harness_version": "0.84.4",
+  "commit": "b74d79c",
+  "stratum": "timeout",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "version": "0.84.4",
+    "id": "pi-redacted-4"
+   },
+   {
+    "type": "timeout",
+    "timeoutMs": 900000
+   }
+  ]
+ },
+ {
+  "id": "pi-malformed_output",
+  "driver": "pi",
+  "case": "malformed_output",
+  "run_id": "pi.malformed_output.0",
+  "model": "deepseek-v4-pro",
+  "harness_version": "0.84.4",
+  "commit": "b74d79c",
+  "stratum": "malformed_output",
+  "requested_provider": "deepseek",
+  "observed_provider": "deepseek",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "version": "0.84.4",
+    "id": "pi-redacted-5"
+   },
+   {
+    "type": "message_end",
+    "message": {
+     "role": "assistant",
+     "stopReason": "stop",
+     "content": [
+      {
+       "type": "text",
+       "text": "```json\n{\"events\": [{\"type\": \"rubric\""
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "pi-provider_mismatch",
+  "driver": "pi",
+  "case": "missing_credentials",
+  "expected_outcome": "unavailable_driver",
+  "run_id": "pi.provider_mismatch.0",
+  "model": "deepseek-v4-pro",
+  "harness_version": "0.84.4",
+  "commit": "b74d79c",
+  "stratum": "provider_mismatch",
+  "requested_provider": "openrouter",
+  "observed_provider": "another-provider",
+  "expected_tool_order": null,
+  "events": [
+   {
+    "type": "session",
+    "version": "0.84.4",
+    "id": "pi-redacted-provider-mismatch"
+   },
+   {
+    "type": "message_end",
+    "message": {
+     "role": "assistant",
+     "stopReason": "stop",
+     "content": [
+      {
+       "type": "text",
+       "text": "Running the rubric now."
+      }
+     ]
+    }
+   },
+   {
+    "type": "tool_execution_start",
+    "toolCallId": "call_1",
+    "toolName": "bash",
+    "args": {
+     "command": "python3 .claude/skills/tiltrank/scripts/rubric.py --json <<'JSON'\n{}\nJSON"
+    }
+   },
+   {
+    "type": "tool_execution_end",
+    "toolCallId": "call_1",
+    "isError": false,
+    "result": "[redacted rubric output]"
+   },
+   {
+    "type": "message_end",
+    "message": {
+     "role": "assistant",
+     "stopReason": "stop",
+     "content": [
+      {
+       "type": "text",
+       "text": "```json\n{\"events\": []}\n```"
+      }
+     ]
+    }
+   },
+   {
+    "type": "agent_end"
+   }
+  ]
+ }
+]

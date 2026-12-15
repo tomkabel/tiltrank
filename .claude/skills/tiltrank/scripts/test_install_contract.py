@@ -8,6 +8,8 @@ guide.
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import os
 import pathlib
@@ -121,6 +123,635 @@ def test_porting_doc_quotes_the_current_frontmatter() -> None:
         assert field(PORTING, key) == field(SKILL, key), key
 
 
+# --------------------------------------------------------------------------- #
+# Install contract: pins, profile diagnostics, installer actions, qualification
+# --------------------------------------------------------------------------- #
+# Every pin below is a claim with a date and a source. `tested_date` is the day
+# the claim was observed, not the day it was written down.
+
+INSTALLER_PINS: dict = {
+    "python_runtime": ">=3.10",
+    "skills_cli": {
+        "version": "1.7.4",
+        "tested_date": "2026-11-01",
+        "lockfile": True,
+        "telemetry_opt_out": "DISABLE_TELEMETRY=1",
+        "removal_scope": (
+            "remove drops only tiltrank's copied SKILL.md/scripts from "
+            "~/.claude, ~/.hermes and ~/.agents; unrelated profile entries stay"
+        ),
+    },
+    "pi": {"version": "1.7.0", "tested_date": "2026-12-01"},
+    # The npx installer and the pi extension are convenience layers; the rubric
+    # script is the product and needs neither.
+    "optional_installer": True,
+    "optional_pi": True,
+}
+
+# Files whose bytes define "this checkout's skill". Anything that loads a copy
+# matching all of them is loading this skill, whatever the path says.
+DIGEST_FILES = ("SKILL.md", "scripts/rubric.py")
+
+INSTALL_OWNED_PREFIX = "tiltrank:"
+INSTALL_HARNESS_KEYS = ("claude", "hermes-agent", "pi")
+
+HERMES_LOCAL_SKILL = pathlib.Path(".hermes/skills/productivity/tiltrank")
+PI_AGENT_DIR = pathlib.Path(".pi/agent")
+
+
+def installer_pins() -> dict:
+    """The pinned installer/runtime facts the docs must keep true."""
+    return copy.deepcopy(INSTALLER_PINS)
+
+
+def skill_digest(skill_dir) -> str:
+    """SHA-256 over the skill's defining files; missing files are marked, not ignored."""
+    digest = hashlib.sha256()
+    for rel in DIGEST_FILES:
+        path = pathlib.Path(skill_dir) / rel
+        digest.update(rel.encode("utf-8"))
+        if path.is_file():
+            digest.update(b"\0" + path.read_bytes())
+        else:
+            digest.update(b"\0file-missing")
+    return digest.hexdigest()
+
+
+def _unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def _strip_comment(line: str) -> str:
+    """Drop a trailing ` # ...` comment; YAML needs whitespace before a comment."""
+    head, sep, _ = line.partition(" #")
+    return head if sep else line
+
+
+def _hermes_external_dirs(profile_dir) -> list[str]:
+    """Read `skills.external_dirs` out of config.yaml without a yaml dependency.
+
+    Only the documented block shape is modelled: a top-level `skills:` key, an
+    `external_dirs:` child, then `- <path>` items (or an inline `[a, b]` list).
+    A malformed file yields no entries, which the caller reports as missing.
+    """
+    config = pathlib.Path(profile_dir) / ".hermes" / "config.yaml"
+    if not config.is_file():
+        return []
+    try:
+        text = config.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    dirs: list[str] = []
+    in_skills = False
+    in_external = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        line = _strip_comment(raw).rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        if indent == 0:
+            in_skills = stripped == "skills:" or stripped.startswith("skills: ")
+            in_external = False
+            continue
+        if not in_skills:
+            continue
+        if in_external:
+            if stripped.startswith("- "):
+                dirs.append(_unquote(stripped[2:]))
+                continue
+            if indent <= 2:  # a sibling key ends the list
+                in_external = False
+            else:
+                continue
+        if stripped.startswith("external_dirs:"):
+            rest = stripped[len("external_dirs:") :].strip()
+            if rest.startswith("[") and rest.endswith("]"):
+                for item in rest.strip("[]").split(","):
+                    if item.strip():
+                        dirs.append(_unquote(item))
+                in_external = False
+            else:
+                in_external = True
+    return dirs
+
+
+def _pi_packages(profile_dir) -> tuple[pathlib.Path, list[str]]:
+    settings = pathlib.Path(profile_dir) / PI_AGENT_DIR / "settings.json"
+    if not settings.is_file():
+        return settings, []
+    try:
+        raw = json.loads(settings.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return settings, []
+    packages = raw.get("packages") if isinstance(raw, dict) else None
+    if not isinstance(packages, list):
+        return settings, []
+    return settings, [str(p) for p in packages]
+
+
+def _issue(code: str, path, recovery: str, **extra) -> dict:
+    issue = {"code": code, "path": str(path), "recovery": recovery}
+    issue.update(extra)
+    return issue
+
+
+def diagnose_profile(profile_dir, harness: str, checkout_root=ROOT) -> list[dict]:
+    """Diagnose a disposable profile: what this harness would actually load.
+
+    Returns issue dicts `{code, path, recovery, ...}`. Empty means the profile
+    loads this checkout's skill and nothing else. Recovery text names an
+    action; it is written for a reader who has already run the install.
+    """
+    profile = pathlib.Path(profile_dir)
+    checkout = pathlib.Path(checkout_root)
+    checkout_skill = checkout / ".claude/skills/tiltrank"
+    name = harness.lower()
+    if name in ("hermes", "hermes-agent"):
+        return _diagnose_hermes(profile, checkout_skill)
+    if name == "pi":
+        return _diagnose_pi(profile, checkout_skill)
+    if name in ("claude", "claude-code"):
+        return _diagnose_claude(profile, checkout_skill)
+    raise ValueError(f"unknown harness: {harness!r}")
+
+
+def _diagnose_hermes(profile: pathlib.Path, checkout_skill: pathlib.Path) -> list[dict]:
+    issues: list[dict] = []
+    local = profile / HERMES_LOCAL_SKILL
+    external = _hermes_external_dirs(profile)
+    usable_local = local.is_dir()
+    ext_skills = [
+        pathlib.Path(d) / "tiltrank" for d in external if pathlib.Path(d).is_dir()
+    ]
+    ext_hits = [p for p in ext_skills if (p / "SKILL.md").is_file()]
+    expected = skill_digest(checkout_skill)
+
+    if not usable_local and not external:
+        # An empty profile has no discovery path at all. Reporting it as
+        # healthy would say "nothing loaded" is the same as "the right skill
+        # loaded".
+        issues.append(
+            _issue(
+                "missing_skill",
+                profile / ".hermes",
+                "No local tiltrank copy and no skills.external_dirs entry, so "
+                "Hermes loads nothing. Run the documented `npx skills add` "
+                "command, or edit skills.external_dirs in ~/.hermes/config.yaml "
+                "to point at this checkout's .claude/skills.",
+            )
+        )
+
+    if usable_local:
+        local_digest = skill_digest(local)
+        if local_digest != expected:
+            issues.append(
+                _issue(
+                    "stale_shadow",
+                    local,
+                    "Remove the copy at this path, or update it from the checkout: "
+                    "Hermes loads ~/.hermes/skills/ before skills.external_dirs, so "
+                    "a stale copy is what loads and the external_dirs source is never read.",
+                    expected_digest=expected,
+                    actual_digest=local_digest,
+                )
+            )
+        elif ext_hits:
+            issues.append(
+                _issue(
+                    "duplicate_discovery",
+                    local,
+                    "Keep one source: remove the local copy at this path so the "
+                    "external_dirs entry is the only discovery path (both currently "
+                    "register tiltrank).",
+                    paths=[str(local)] + [str(p) for p in ext_hits],
+                )
+            )
+    for configured in external:
+        path = pathlib.Path(configured)
+        if not path.exists():
+            if usable_local:
+                continue
+            issues.append(
+                _issue(
+                    "missing_directory",
+                    configured,
+                    "Create the directory, or correct the entry by editing "
+                    "skills.external_dirs in ~/.hermes/config.yaml: a nonexistent "
+                    "path is skipped with no error, so a typo installs nothing.",
+                )
+            )
+            continue
+        ext_skill = path / "tiltrank"
+        if not (ext_skill / "SKILL.md").is_file():
+            if not usable_local:
+                issues.append(
+                    _issue(
+                        "missing_skill",
+                        configured,
+                        "Point skills.external_dirs at the directory that contains the "
+                        "tiltrank skill dir (this checkout's .claude/skills), or run the "
+                        "documented `npx skills add` command.",
+                    )
+                )
+            continue
+        # A copy that exists under external_dirs is not automatically this
+        # checkout's skill: digest it exactly like a local shadow.
+        ext_digest = skill_digest(ext_skill)
+        if ext_digest != expected:
+            issues.append(
+                _issue(
+                    "stale_external",
+                    ext_skill,
+                    "Remove the stale copy at this path, or update it from the "
+                    "checkout: external_dirs is a discovery path, not a fresh "
+                    "link, so an old copy there is what Hermes loads.",
+                    expected_digest=expected,
+                    actual_digest=ext_digest,
+                )
+            )
+    return issues
+
+
+def _diagnose_pi(profile: pathlib.Path, checkout_skill: pathlib.Path) -> list[dict]:
+    issues: list[dict] = []
+    settings, packages = _pi_packages(profile)
+    present = [p for p in packages if pathlib.Path(p).exists()]
+    if not packages:
+        issues.append(
+            _issue(
+                "missing_extension",
+                settings,
+                "Install the extension from a clone: `pi install ./extensions` "
+                "(this repo is not on the pi package registry, so there is no "
+                "registry command).",
+            )
+        )
+    elif not present:
+        issues.append(
+            _issue(
+                "missing_extension",
+                packages[0],
+                "This packages[] entry does not exist. From a clone of this repo run "
+                "`pi install ./extensions`, which rewrites the entry; then restart pi.",
+            )
+        )
+
+    link = profile / PI_AGENT_DIR / "skills/tiltrank"
+    if link.is_symlink() and not link.exists():
+        target = None
+        try:
+            target = os.readlink(link)
+        except OSError:
+            pass
+        issues.append(
+            _issue(
+                "broken_link",
+                link,
+                "Recreate the link with three parent segments: "
+                "`ln -sfn ../../../.agents/skills/tiltrank ~/.pi/agent/skills/tiltrank`; "
+                "a two-segment relative link does not resolve from ~/.pi/agent/skills/.",
+                target=target,
+            )
+        )
+    elif link.is_dir():
+        resolved = link.resolve()
+        expected = skill_digest(checkout_skill)
+        if skill_digest(resolved) != expected:
+            issues.append(
+                _issue(
+                    "stale_shadow",
+                    link,
+                    "Relink the skill dir to this checkout (or update it from the "
+                    "checkout): the loaded copy no longer matches SKILL.md/rubric.py.",
+                    resolved=str(resolved),
+                    expected_digest=expected,
+                )
+            )
+    elif link.exists() and not link.is_dir():
+        issues.append(
+            _issue(
+                "stale_shadow",
+                link,
+                "Remove the file at this path and relink it to the checkout's "
+                ".claude/skills/tiltrank directory.",
+            )
+        )
+    else:
+        issues.append(
+            _issue(
+                "missing_skill",
+                link,
+                "Link the skill dir: `ln -sfn ../../../.agents/skills/tiltrank "
+                "~/.pi/agent/skills/tiltrank` (three parent segments).",
+            )
+        )
+    return issues
+
+
+def _diagnose_claude(profile: pathlib.Path, checkout_skill: pathlib.Path) -> list[dict]:
+    local = profile / ".claude/skills/tiltrank"
+    if not local.is_dir():
+        return [
+            _issue(
+                "missing_skill",
+                profile / ".claude/skills",
+                "No tiltrank copy under ~/.claude/skills, so Claude Code loads "
+                "nothing. Run the documented `npx skills add` command, or copy "
+                "this checkout's .claude/skills/tiltrank to "
+                "~/.claude/skills/tiltrank.",
+            )
+        ]
+    expected = skill_digest(checkout_skill)
+    actual = skill_digest(local)
+    if actual == expected:
+        return []
+    return [
+        _issue(
+            "stale_shadow",
+            local,
+            "Remove the copy at this path, or update it from the checkout, so the "
+            "session loads the skill you think it loads.",
+            expected_digest=expected,
+            actual_digest=actual,
+        )
+    ]
+
+
+def _loaded_skill_dir(profile: pathlib.Path, harness: str) -> pathlib.Path | None:
+    """The directory this harness would load tiltrank from, or None."""
+    name = harness.lower()
+    if name in ("hermes", "hermes-agent"):
+        local = profile / HERMES_LOCAL_SKILL
+        if local.is_dir():
+            return local  # ~/.hermes/skills/ wins over external_dirs
+        for configured in _hermes_external_dirs(profile):
+            candidate = pathlib.Path(configured) / "tiltrank"
+            if candidate.is_dir():
+                return candidate
+        return None
+    if name == "pi":
+        link = profile / PI_AGENT_DIR / "skills/tiltrank"
+        return link if link.is_dir() else None
+    if name in ("claude", "claude-code"):
+        local = profile / ".claude/skills/tiltrank"
+        return local if local.is_dir() else None
+    raise ValueError(f"unknown harness: {harness!r}")
+
+
+def check_loaded_skill(profile_dir, harness: str, checkout_root=ROOT) -> dict:
+    """Where the loaded skill lives and whether its bytes are this checkout's.
+
+    Tool availability is a separate question: a harness can load the skill and
+    the extension can be missing, or the reverse. This reports the skill only.
+    """
+    profile = pathlib.Path(profile_dir)
+    checkout_skill = pathlib.Path(checkout_root) / ".claude/skills/tiltrank"
+    location = _loaded_skill_dir(profile, harness)
+    expected = skill_digest(checkout_skill)
+    digest = skill_digest(location) if location is not None else ""
+    return {
+        "location": str(location) if location is not None else "",
+        "digest": digest,
+        "expected_digest": expected,
+        "matches_checkout": location is not None and digest == expected,
+        "issues": diagnose_profile(profile, harness, checkout_root=checkout_root),
+    }
+
+
+def apply_installer_action(state: dict, action: str) -> dict:
+    """Apply an installer action to profile-ish state; never mutate the input.
+
+    Keys starting `tiltrank:` belong to the installer. Everything else is the
+    user's and passes through untouched, including on `remove`.
+    """
+    if not isinstance(state, dict):
+        raise TypeError("state must be a dict")
+    out = copy.deepcopy(state)
+    if action == "install":
+        digest = skill_digest(ROOT / ".claude/skills/tiltrank")
+        for harness in INSTALL_HARNESS_KEYS:
+            out[f"tiltrank:{harness}"] = f"sha256:{digest}"
+        out["tiltrank:installer"] = f"skills@{INSTALLER_PINS['skills_cli']['version']}"
+        return out
+    if action == "repeat_install":
+        # Same inputs, same state: a second run writes nothing new.
+        return out
+    if action == "remove":
+        for key in [k for k in out if str(k).startswith(INSTALL_OWNED_PREFIX)]:
+            del out[key]
+        return out
+    raise ValueError(f"unknown installer action: {action!r}")
+
+
+def _usable_binary(binary: object) -> bool:
+    """True only for an existing executable file (not a directory, not a stub)."""
+    try:
+        path = os.fspath(binary)
+    except TypeError:
+        return False
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def install_qualification(binary, require: bool = False) -> dict:
+    """Can this run claim install qualification credit?
+
+    A missing or non-executable harness binary is an explicit skip with no
+    credit unless it was required, in which case it is still no credit and no
+    exception: the caller decides whether it fails its own job. A path that is
+    merely non-None is not evidence that anything ran.
+    """
+    if binary is None:
+        if require:
+            return {
+                "binary": None,
+                "status": "required-missing",
+                "qualified": False,
+                "credit": False,
+                "reason": "required binary was not found on PATH",
+            }
+        return {
+            "binary": None,
+            "status": "skipped",
+            "qualified": False,
+            "credit": False,
+            "reason": "binary not found on PATH; check skipped",
+        }
+    if not _usable_binary(binary):
+        return {
+            "binary": str(binary),
+            "status": "not-executable",
+            "qualified": False,
+            "credit": False,
+            "reason": (
+                f"{binary} is not an existing executable file; no qualification credit"
+            ),
+        }
+    return {
+        "binary": str(binary),
+        "status": "available",
+        "qualified": True,
+        "credit": True,
+        "reason": "executable binary supplied by the caller",
+    }
+
+
+def test_installer_pins_are_dated_and_runtime_is_separate() -> None:
+    pins = installer_pins()
+    assert pins["python_runtime"].startswith(">=3.10"), pins["python_runtime"]
+    assert pins["skills_cli"]["version"] == "1.7.4"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", pins["skills_cli"]["tested_date"])
+    assert pins["skills_cli"]["lockfile"] is True
+    assert pins["skills_cli"]["telemetry_opt_out"] == "DISABLE_TELEMETRY=1"
+    assert pins["skills_cli"]["removal_scope"]
+    assert pins["pi"]["version"] == "1.7.0"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", pins["pi"]["tested_date"])
+    assert pins["optional_installer"] is True and pins["optional_pi"] is True
+    # The pins are read-only: a caller mutating them cannot change the contract.
+    pins["skills_cli"]["version"] = "0.0.0"
+    assert installer_pins()["skills_cli"]["version"] == "1.7.4"
+
+
+def test_diagnose_profile_negative_and_healthy_cases() -> None:
+    checkout = ROOT / ".claude/skills/tiltrank"
+    for harness, config in (
+        ("hermes", f"skills:\n  external_dirs:\n    - {ROOT / '.claude/skills'}\n"),
+        (
+            "hermes-agent",
+            f"skills:\n  external_dirs:\n    - {ROOT / '.claude/skills'}\n",
+        ),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            write = home / ".hermes/config.yaml"
+            write.parent.mkdir(parents=True)
+            write.write_text(config, encoding="utf-8")
+            assert diagnose_profile(home, harness) == []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        config = home / ".hermes/config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            f"skills:\n  external_dirs:\n    - {ROOT / '.claude/skills'}\n",
+            encoding="utf-8",
+        )
+        stale = home / HERMES_LOCAL_SKILL
+        stale.mkdir(parents=True)
+        (stale / "SKILL.md").write_text("stale copy", encoding="utf-8")
+        issues = diagnose_profile(home, "hermes")
+        assert [i["code"] for i in issues] == ["stale_shadow"], issues
+        assert str(home / ".hermes/skills") in issues[0]["path"]
+        assert "remove" in issues[0]["recovery"].lower()
+
+        # A matching copy plus the external dir is two discovery paths.
+        (stale / "SKILL.md").write_bytes((checkout / "SKILL.md").read_bytes())
+        (stale / "scripts").mkdir()
+        (stale / "scripts/rubric.py").write_bytes(
+            (checkout / "scripts/rubric.py").read_bytes()
+        )
+        issues = diagnose_profile(home, "hermes")
+        assert [i["code"] for i in issues] == ["duplicate_discovery"], issues
+
+        loaded = check_loaded_skill(home, "hermes")
+        assert loaded["matches_checkout"] is True and loaded["location"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        config = home / ".hermes/config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            "skills:\n  external_dirs:\n    - /nonexistent/tiltrank-skills\n", "utf-8"
+        )
+        issues = diagnose_profile(home, "hermes")
+        assert [i["code"] for i in issues] == ["missing_directory"], issues
+        assert issues[0]["path"] == "/nonexistent/tiltrank-skills"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        settings = home / PI_AGENT_DIR / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(
+            json.dumps({"packages": [str(ROOT / "extensions")]}), "utf-8"
+        )
+        link = home / PI_AGENT_DIR / "skills/tiltrank"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(home / "gone")
+        issues = diagnose_profile(home, "pi")
+        assert [i["code"] for i in issues] == ["broken_link"], issues
+
+        link.unlink()
+        link.symlink_to(checkout, target_is_directory=True)
+        assert diagnose_profile(home, "pi") == []
+        loaded = check_loaded_skill(home, "pi")
+        assert loaded["matches_checkout"] is True and loaded["location"]
+
+        settings.write_text(
+            json.dumps({"packages": [str(home / "no-such-extension")]}), "utf-8"
+        )
+        issues = diagnose_profile(home, "pi")
+        assert [i["code"] for i in issues] == ["missing_extension"], issues
+        assert "pi install ./extensions" in issues[0]["recovery"]
+
+        settings.unlink()
+        issues = diagnose_profile(home, "pi")
+        assert any(i["code"] == "missing_extension" for i in issues), issues
+
+
+def test_apply_installer_action_is_scoped_and_idempotent() -> None:
+    state = {"tiltrank:claude": "old", "user:keep": "x", "unrelated": {"a": 1}}
+    installed = apply_installer_action(state, "install")
+    assert state["tiltrank:claude"] == "old", "input was mutated"
+    assert installed["user:keep"] == "x" and installed["unrelated"] == {"a": 1}
+    assert installed["tiltrank:claude"] != "old"
+    assert installed["tiltrank:hermes-agent"] == installed["tiltrank:pi"]
+    assert apply_installer_action(installed, "repeat_install") == installed
+    removed = apply_installer_action(installed, "remove")
+    assert removed == {"user:keep": "x", "unrelated": {"a": 1}}, removed
+    try:
+        apply_installer_action(state, "uproot")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown installer action was accepted")
+
+
+def test_install_qualification_missing_binary_is_an_explicit_skip() -> None:
+    skipped = install_qualification(None)
+    assert skipped["status"] == "skipped" and skipped["qualified"] is False
+    assert skipped["credit"] is False
+    required = install_qualification(None, require=True)
+    assert required["status"] == "required-missing"
+    assert required["qualified"] is False and required["credit"] is False
+    available = install_qualification(sys.executable, require=True)
+    assert available["qualified"] is True and available["credit"] is True
+    # A non-None path is not evidence: it must exist and be executable.
+    fake = install_qualification("/no/such/pi-binary", require=True)
+    assert fake["qualified"] is False and fake["credit"] is False
+    fake_optional = install_qualification("/no/such/pi-binary", require=False)
+    assert fake_optional["qualified"] is False and fake_optional["credit"] is False
+
+
+def test_docs_state_runtime_requirements_and_recovery() -> None:
+    readme = README.lower()
+    assert "python 3.10" in readme or "python >= 3.10" in readme
+    assert "requirements" in readme
+    for term in (
+        "disable_telemetry=1",
+        "lockfile",
+        "pi install ./extensions",
+        "external_dirs",
+        "no qualification credit",
+    ):
+        assert term in readme, term
+
+
 EXTENSIONS = ROOT / "extensions"
 
 
@@ -200,11 +831,19 @@ export default function (pi: any) {
 
 
 def live_pi() -> str | None:
-    """pi on PATH, or None. ``TILTRANK_REQUIRE_PI=1`` (CI) turns a miss into a failure."""
-    pi = shutil.which("pi")
-    if pi is None and os.environ.get("TILTRANK_REQUIRE_PI") == "1":
-        raise AssertionError("TILTRANK_REQUIRE_PI=1 but pi is not on PATH")
-    return pi
+    """pi on PATH, or None. ``TILTRANK_REQUIRE_PI=1`` (CI) turns a miss into a failure.
+
+    A miss is an explicit skip: it earns no qualification credit, and this
+    check makes no claim about the pi path when pi was never exercised.
+    """
+    required = os.environ.get("TILTRANK_REQUIRE_PI") == "1"
+    qualified = install_qualification(shutil.which("pi"), require=required)
+    if not qualified["qualified"]:
+        if required:
+            raise AssertionError(f"TILTRANK_REQUIRE_PI=1 but {qualified['reason']}")
+        print(f"skip live pi check: {qualified['reason']} (no qualification credit)")
+        return None
+    return qualified["binary"]
 
 
 def pi_session(pi: str, source: pathlib.Path, home: pathlib.Path) -> dict:
