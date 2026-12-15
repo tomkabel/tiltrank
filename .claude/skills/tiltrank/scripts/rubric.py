@@ -1281,7 +1281,10 @@ def assign_choice_ids(choices: Sequence[Mapping[str, object]]) -> list[dict]:
             continue
         for rank, index in enumerate(ordered):
             label = labelled[index][1]
-            generated[index] = f"opt-{_opaque_digest(f'{key}\x00{label}\x00{rank}')}"
+            # Built outside the f-string: Python 3.10 forbids backslashes in
+            # replacement fields, and this package's floor is 3.10.
+            payload = f"{key}\x00{label}\x00{rank}"
+            generated[index] = f"opt-{_opaque_digest(payload)}"
 
     used: set[str] = set()
     result: list[dict] = []
