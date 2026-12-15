@@ -204,19 +204,23 @@ def _decode_double_quoted(body: str) -> str:
         width = _YAML_HEX_ESCAPES.get(code)
         if width is not None:
             digits = body[index + 2 : index + 2 + width]
-            if len(digits) == width and all(
+            # `\x4`, `\u00g1`: a hex escape with too few or non-hex digits is
+            # not a YAML escape at all, so the scalar (and the file) is
+            # malformed. It is never kept as literal text in a path.
+            if len(digits) != width or not all(
                 d in "0123456789abcdefABCDEF" for d in digits
             ):
-                point = int(digits, 16)
-                # `\U00110000` and beyond is not a code point, and a lone
-                # surrogate is not a character YAML can carry: both make the
-                # scalar (and so the file) malformed, never a crash.
-                if point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
-                    raise ValueError(f"malformed YAML escape: \\{code}{digits}")
-                out.append(chr(point))
-                index += 2 + width
-                continue
-        elif code in _YAML_ESCAPES:
+                raise ValueError(f"malformed YAML escape: \\{code}{digits}")
+            point = int(digits, 16)
+            # `\U00110000` and beyond is not a code point, and a lone
+            # surrogate is not a character YAML can carry: both make the
+            # scalar (and so the file) malformed, never a crash.
+            if point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+                raise ValueError(f"malformed YAML escape: \\{code}{digits}")
+            out.append(chr(point))
+            index += 2 + width
+            continue
+        if code in _YAML_ESCAPES:
             out.append(_YAML_ESCAPES[code])
             index += 2
             continue
@@ -1266,13 +1270,28 @@ def test_hermes_quoted_paths_decode_like_yaml() -> None:
 
 def test_hermes_out_of_range_escape_is_a_malformed_config() -> None:
     """An escape naming no character makes the file malformed, not a crash."""
-    for bad in ('"\\U00110000"', '"\\UFFFFFFFF"', '"\\ud800"'):
+    for bad in (
+        '"\\U00110000"',
+        '"\\UFFFFFFFF"',
+        '"\\ud800"',
+        # too few digits, or a non-hex digit, in each hex escape form
+        '"/tmp/\\x4"',
+        '"/tmp/\\x4g"',
+        '"/tmp/\\u00e"',
+        '"/tmp/\\u00g1/x"',
+        '"/tmp/\\U0001F60"',
+        '"\\x"',
+    ):
         try:
             _unquote(bad)
         except ValueError:
             pass
         else:
             raise AssertionError(f"{bad} decoded")
+    # An escaped backslash ends the escape: "\\x4" is the literal text \x4.
+    assert _unquote('"/tmp/\\\\x4"') == "/tmp/\\x4"
+    assert _unquote('"/tmp/\\\\u00e"') == "/tmp/\\u00e"
+    assert _unquote('"\\x41\\u00e9"') == "Aé"
     assert _unquote('"\\U0010FFFF"') == "\U0010ffff"
     assert _unquote('"\\U0001F600"') == "\U0001f600"
     with tempfile.TemporaryDirectory() as tmp:
@@ -1314,6 +1333,26 @@ def test_hermes_out_of_range_escape_is_a_malformed_config() -> None:
             codes = [i["code"] for i in diagnose_profile(home, "hermes")]
             assert codes == ["config_error"], codes
             shutil.rmtree(home / HERMES_LOCAL_SKILL)
+        # A short hex escape is malformed too, in both list forms and both
+        # consumers; it never survives as literal text in a configured path.
+        for text in (
+            f"skills:\n  external_dirs:\n    - {json.dumps(str(skills))}\n"
+            '    - "/tmp/x\\x4"\n',
+            f'skills:\n  external_dirs: [{json.dumps(str(skills))}, "/tmp/x\\u00g1"]\n',
+        ):
+            config.write_text(text, "utf-8")
+            for consumer in (
+                _hermes_external_dirs,
+                lambda h: _loaded_skill_dir(h, "hermes"),
+            ):
+                try:
+                    consumer(home)
+                except HermesConfigError as exc:
+                    assert exc.path == config, exc.path
+                else:
+                    raise AssertionError(f"malformed config was accepted: {text!r}")
+            codes = [i["code"] for i in diagnose_profile(home, "hermes")]
+            assert codes == ["config_error"], codes
         # The same file with a valid escape still resolves.
         config.write_text(
             f"skills:\n  external_dirs:\n    - {json.dumps(str(skills))}\n", "utf-8"

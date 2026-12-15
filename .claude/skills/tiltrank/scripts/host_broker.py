@@ -114,11 +114,28 @@ class StoreAppendError(Exception):
 
     ``committed`` is ``False`` when the failure provably happened before the
     log was opened for writing, and ``None`` when the row may have been written.
+    ``unverified`` is True when the append was refused because the log on disk
+    does not verify (a broken chain, a torn tail, a head that does not anchor
+    the last row): nothing was written, but the store must not be trusted
+    again until a ``recover()`` verifies it.
     """
 
-    def __init__(self, message: str, committed: bool | None):
+    def __init__(self, message: str, committed: bool | None, unverified: bool = False):
         super().__init__(message)
         self.committed = committed
+        self.unverified = unverified
+
+
+def _mac_equal(expected: str, mac: object) -> bool:
+    """Constant-time MAC comparison that never raises on stored data.
+
+    ``hmac.compare_digest`` raises TypeError for a non-ASCII ``str``; a MAC
+    read from the store is untrusted data, so anything but an ASCII string is
+    simply not a valid MAC.
+    """
+    if not isinstance(mac, str) or not mac.isascii():
+        return False
+    return hmac.compare_digest(expected, mac)
 
 
 class _Absent:
@@ -169,6 +186,27 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
+def _make_dirs_durable(directory: Path) -> None:
+    """Create ``directory`` (and missing ancestors) so the entries survive a crash.
+
+    ``mkdir`` only makes a new directory's entry durable once its parent is
+    synced. Every directory this call creates gets its parent synced, deepest
+    first, before the store can record anything inside it. Directories that
+    already existed are not touched: their entries are already durable.
+    """
+    directory = Path(directory)
+    missing: list[Path] = []
+    probe = directory
+    while not probe.exists():
+        missing.append(probe)
+        if probe.parent == probe:
+            break
+        probe = probe.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    for created in missing:  # deepest first
+        _fsync_dir(created.parent)
+
+
 _FSYNC_UNSUPPORTED = frozenset(
     code
     for code in (
@@ -203,7 +241,11 @@ class AuthorityStore:
         # The row this process wrote whose head update then failed. It is the
         # only in-memory knowledge repair_head() trusts beyond the files.
         self._unanchored: dict | None = None
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Payload digests of rows whose write or fsync failed in this process.
+        # A retried fsync after a failed one proves nothing (the kernel may
+        # have dropped the dirty pages), so repair_head() never anchors them.
+        self._unsynced: set[str] = set()
+        _make_dirs_durable(self.path.parent)
 
     def _mac(self, payload_digest: str, prev: str) -> str:
         message = f"{payload_digest}\n{prev}".encode("utf-8")
@@ -274,7 +316,7 @@ class AuthorityStore:
             return None
         if seq == 0 and digest != GENESIS:
             return None
-        if not hmac.compare_digest(self._anchor_mac(seq, digest), mac):
+        if not _mac_equal(self._anchor_mac(seq, digest), mac):
             return None
         return head
 
@@ -318,13 +360,16 @@ class AuthorityStore:
         with ``verify()`` before it is trusted again.
 
         Preconditions are checked before anything is written, all as
-        ``committed=False``: the log must be readable and end on a row boundary
+        ``committed=False``. The log must be readable. A non-empty log must
+        verify in full from the same read that supplies ``seq`` and ``prev``:
+        every row authenticates and chains, the tail ends on a row boundary
         (an authenticated last row missing only its "\\n" is restored by
-        ``repair_head()``, never by gluing the next row onto it); a non-empty
-        log's signed head must anchor its last row (a stale or missing head is
-        ``repair_head()``'s to resolve); and an empty log gets its signed
-        genesis head first. An empty log whose head claims rows (a truncated
-        store) is refused rather than re-anchored over.
+        ``repair_head()``, never by gluing the next row onto it) and the signed
+        head anchors the last row (a stale or missing head is
+        ``repair_head()``'s to resolve). A refusal for any of those is raised
+        with ``unverified=True``. An empty log gets its signed genesis head
+        first; an empty log whose head claims rows (a truncated store) is
+        refused rather than re-anchored over.
 
         Ordering is durable: the row is flushed and fsynced (and, for a new
         log, its directory entry synced) before the head that names it is
@@ -338,34 +383,39 @@ class AuthorityStore:
             }
             created = not self.path.exists()
             text = self._read_text()
-            if not self._framed(text):
-                raise ValueError("log tail is not row-framed; repair_head() first")
+        except Exception as exc:  # noqa: BLE001 - unreadable: nothing was learned
+            raise StoreAppendError(
+                f"append not started: {exc}", committed=False
+            ) from exc
+        needs_genesis = False
+        try:
             lines = self._split(text)
-            head = self._read_head()
             if not lines:
+                head = self._read_head()
                 if head is None:
                     if self.head_path.exists():
                         raise ValueError("head unreadable over an empty log")
-                    self._write_anchor(0, GENESIS)
+                    needs_genesis = True
                 elif head["seq"] != 0:
                     raise ValueError("head anchors rows the log no longer has")
                 prev = GENESIS
             else:
-                # Never chain onto a tail the head does not anchor: a lost
-                # row or a stale head is repaired (or refused) by
-                # repair_head(), never papered over by the next append.
-                try:
-                    last = json.loads(lines[-1])
-                except (ValueError, RecursionError):
-                    last = None
-                if (
-                    not isinstance(last, dict)
-                    or head is None
-                    or head["seq"] != last.get("seq")
-                    or head["payload_digest"] != last.get("payload_digest")
-                ):
-                    raise ValueError("head does not anchor the log's last row")
-                prev = last["payload_digest"]
+                # The whole chain, its framing and the signed head are checked
+                # against the same bytes that supply seq and prev: a new row
+                # is never chained onto an edited, reordered, torn or
+                # unanchored log. A lost head update or a missing delimiter is
+                # repair_head()'s to resolve, never the next append's.
+                chain = self._verified_of(text)
+                if chain is None:
+                    raise ValueError("log does not verify against its signed head")
+                prev = chain[-1]["payload_digest"]
+        except Exception as exc:  # noqa: BLE001 - refused before writing
+            raise StoreAppendError(
+                f"append refused: {exc}", committed=False, unverified=True
+            ) from exc
+        try:
+            if needs_genesis:
+                self._write_anchor(0, GENESIS)
             seq = len(lines) + 1
             body["seq"] = seq
             body["prev"] = prev
@@ -389,6 +439,7 @@ class AuthorityStore:
             if created:
                 _fsync_dir(self.path.parent)
         except Exception as exc:  # noqa: BLE001 - the row may be on disk
+            self._unsynced.add(record["payload_digest"])
             raise StoreAppendError(f"append uncertain: {exc}", committed=None) from exc
         try:
             self._write_head(record)
@@ -435,7 +486,7 @@ class AuthorityStore:
         body = {k: v for k, v in record.items() if k not in ("payload_digest", "mac")}
         if _sha256(_canonical(body)) != payload_digest:
             return False
-        return hmac.compare_digest(self._mac(payload_digest, prev), mac)
+        return _mac_equal(self._mac(payload_digest, prev), mac)
 
     def verify(self) -> bool:
         """Verify every row, the append-only chain, and the tail anchor.
@@ -524,7 +575,17 @@ class AuthorityStore:
         authenticates but lost only its terminating "\\n" (a short write), the
         delimiter is restored before any further append can glue a row onto
         it. An incomplete object never parses, so it never authenticates and
-        is never "repaired". No row is ever discarded. Returns ``verify()``.
+        is never "repaired". No row is ever discarded.
+
+        Durability: a head is published only after the log has been fsynced
+        through a new descriptor (and its directory synced), so a head never
+        names a row the disk was not asked to keep. If an earlier fsync of
+        that row failed in the same boot, Linux may have marked its pages clean
+        without writing them: the row still reads back from the page cache and
+        the new fsync succeeds, yet the bytes never reach disk. The store
+        cannot detect that case; it is why a failed row fsync raises and leaves
+        the head untouched instead of trusting a retry.
+        Returns ``verify()``.
         """
         if self.verify():
             return True
@@ -535,6 +596,10 @@ class AuthorityStore:
         if not chain:
             return False
         last = chain[-1]
+        if last["payload_digest"] in self._unsynced:
+            # This process saw that row's own write or fsync fail; a second
+            # fsync cannot establish it is on disk. Stay unverified.
+            return False
         head = self._read_head()
         if head is None:
             return False
@@ -565,13 +630,18 @@ class AuthorityStore:
         if not (current or earlier):
             return False
         try:
-            if not self._framed(text):
-                with self.path.open("a", encoding="utf-8", newline="\n") as handle:
+            # Same ordering as append(): the row (and any restored delimiter)
+            # is made durable before a head is published over it. The row may
+            # have been written by a process whose own fsync failed or never
+            # ran, so the sync is issued here, through a fresh descriptor,
+            # whether or not the framing needed repair. See the durability
+            # note in docs/host-contract.md for what this can and cannot prove.
+            with self.path.open("a", encoding="utf-8", newline="\n") as handle:
+                if not self._framed(text):
                     handle.write("\n")
-                    # Same ordering as append(): the restored delimiter is
-                    # durable before the head is advanced over its row.
-                    handle.flush()
-                    os.fsync(handle.fileno())
+                handle.flush()
+                os.fsync(handle.fileno())
+            _fsync_dir(self.path.parent)
             if not current:
                 self._write_head(last)
         except OSError:
@@ -1195,7 +1265,9 @@ class HostBroker:
         try:
             return self.store.append(event)
         except StoreAppendError as exc:
-            if exc.committed is not False:
+            # An uncertain write, or a refusal because the log on disk does
+            # not verify, both untrust the store until recover() verifies it.
+            if exc.committed is not False or exc.unverified:
                 self.store_ok = False
             raise
 
@@ -1296,13 +1368,11 @@ class HostBroker:
             )
         return dict(unknown("nothing-pending"), **base)
 
-    def _stored_receipt(self, dedup_id: object) -> dict | None:
-        for row in self.store.records():
-            if (
-                row.get("kind") == "receipt"
-                and row.get("dedup_id") == dedup_id
-                and self.store.verify_record(row)
-            ):
+    @staticmethod
+    def _stored_receipt(rows: list[dict], dedup_id: object) -> dict | None:
+        """The receipt for ``dedup_id`` in a verified snapshot, if any."""
+        for row in rows:
+            if row.get("kind") == "receipt" and row.get("dedup_id") == dedup_id:
                 return row
         return None
 
@@ -1362,6 +1432,11 @@ class HostBroker:
                 # caller can retry the same grant.
                 del self.pending[key]
                 release()
+                if exc.unverified:
+                    # The log failed verification on the very read that would
+                    # have chained the intent: no effect may run until a
+                    # recover() verifies the store again.
+                    return _denied("store-unverified")
                 return _denied("intent-not-persisted")
             # The row may be durable. The effect has not run; keep the grant
             # consumed and the decision blocked until reconcile() can read the
@@ -1430,9 +1505,24 @@ class HostBroker:
         return result
 
     def _close(self, pending: dict, final_state: object, outcome: str) -> dict | None:
-        """Write the receipt (at most once per dedup_id), then the done marker."""
+        """Write the receipt (at most once per dedup_id), then the done marker.
+
+        Every lookup reads one verified snapshot. A log that cannot be read,
+        or that does not verify, raises before anything is written, so the
+        caller keeps the reservation pending: "no intent row" or "no receipt
+        yet" is only ever concluded from a log that verified.
+        """
+        rows, readable = self.store.snapshot()
+        if rows is None:
+            if readable:
+                self.store_ok = False
+            raise StoreAppendError(
+                "log unreadable or unverified; close deferred",
+                committed=False,
+                unverified=readable,
+            )
         if outcome == "receipt" and pending.get("receipt") is None:
-            found = self._stored_receipt(pending["dedup_id"])
+            found = self._stored_receipt(rows, pending["dedup_id"])
             pending["receipt"] = found or self._append(
                 self._effect_receipt(
                     decision_id=pending["decision_id"],
@@ -1446,8 +1536,10 @@ class HostBroker:
                     verified_final_state=final_state,
                 )
             )
-        if outcome == "not_applied" and not self._stored_intent(pending["dedup_id"]):
-            return None  # the uncertain intent never reached the store
+        if outcome == "not_applied" and not self._stored_intent(
+            rows, pending["dedup_id"]
+        ):
+            return None  # a verified log proves the intent never reached it
         self._append(
             {
                 "kind": "event",
@@ -1459,13 +1551,14 @@ class HostBroker:
         )
         return pending.get("receipt")
 
-    def _stored_intent(self, dedup_id: object) -> bool:
+    @staticmethod
+    def _stored_intent(rows: list[dict], dedup_id: object) -> bool:
+        """Whether a verified snapshot holds the intent row for ``dedup_id``."""
         return any(
             row.get("kind") == "event"
             and row.get("event") == _INTENT_EVENT
             and row.get("dedup_id") == dedup_id
-            and self.store.verify_record(row)
-            for row in self.store.records()
+            for row in rows
         )
 
     def _require(self, decision_id: str) -> dict:

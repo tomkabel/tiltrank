@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -1430,32 +1431,47 @@ def t_12b_durable_order_and_unreadable_log() -> None:
         path.mkdir()
         store = AuthorityStore(path / "receipts.log", secret=secret)
         store.append({"kind": "event", "event": "note", "dedup_id": "a"})
-        trace: list[str] = []
+        log = path / "receipts.log"
+        log_id = (_os.stat(log).st_dev, _os.stat(log).st_ino)
+        trace: list[tuple[str, str]] = []
         real_fsync, real_replace, real_open = (
             host_broker.os.fsync, host_broker.os.replace, host_broker.os.open,
         )
 
+        def identity(fd) -> str:
+            # Which file a synced descriptor names: the log itself, a
+            # directory, or anything else (the temporary head).
+            st = _os.fstat(fd)
+            if (st.st_dev, st.st_ino) == log_id:
+                return "log"
+            if stat.S_ISDIR(st.st_mode):
+                return "dir"
+            return "other"
+
         def fsync(fd):
-            trace.append("fsync")
+            trace.append(("fsync", identity(fd)))
             return real_fsync(fd)
 
         def replace(src, dst):
-            trace.append("replace")
+            trace.append(("replace", Path(dst).name))
             return real_replace(src, dst)
 
         def open_(p, flags, *a, **k):
-            trace.append("open-dir")
+            trace.append(("open", Path(p).name))
             return real_open(p, flags, *a, **k)
+
+        def log_synced_before_head() -> None:
+            head_at = trace.index(("replace", "receipts.log.head"))
+            assert ("fsync", "log") in trace[:head_at], trace
+            if _os.name != "nt":
+                assert trace[head_at + 1:] == [("open", path.name), ("fsync", "dir")], trace
 
         host_broker.os.fsync = fsync
         host_broker.os.replace = replace
         host_broker.os.open = open_
         try:
             store.append({"kind": "event", "event": "note", "dedup_id": "b"})
-            first_replace = trace.index("replace")
-            assert trace[0] == "fsync" and first_replace > 1, trace  # row, then tmp head
-            if _os.name != "nt":
-                assert trace[first_replace + 1:] == ["open-dir", "fsync"], trace
+            log_synced_before_head()
             # A row that never became durable never gets a head.
             head = (path / "receipts.log.head").read_bytes()
 
@@ -1469,14 +1485,31 @@ def t_12b_durable_order_and_unreadable_log() -> None:
             except StoreAppendError as exc:
                 assert exc.committed is None
             assert (path / "receipts.log.head").read_bytes() == head
-            # Repair restores a lost "\n" durably before advancing the head.
+            # Same process: a retried fsync after a failed one proves nothing,
+            # so repair never publishes a head over that row, framed or not.
             host_broker.os.fsync = fsync
-            log = path / "receipts.log"
-            log.write_bytes(log.read_bytes()[:-1])
             trace.clear()
-            assert store.repair_head() is True, "one-row lag + lost delimiter"
-            assert trace and trace[0] == "fsync" and "replace" in trace, trace
-            assert store.verify() is True and len(store.records()) == 3
+            assert store.repair_head() is False, "row whose fsync failed"
+            assert ("replace", "receipts.log.head") not in trace, trace
+            assert (path / "receipts.log.head").read_bytes() == head
+            log.write_bytes(log.read_bytes()[:-1])
+            assert store.repair_head() is False
+            # A fresh process (the documented residual case) repairs the
+            # one-row lag: the lost "\n" is restored and the log is fsynced
+            # through a fresh descriptor before the head is published.
+            reopened = AuthorityStore(log, secret=secret)
+            trace.clear()
+            assert reopened.repair_head() is True, "one-row lag + lost delimiter"
+            log_synced_before_head()
+            assert reopened.verify() is True and len(reopened.records()) == 3
+            # A framed one-row lag gets the same sync before its head.
+            log.write_bytes(log.read_bytes())
+            (path / "receipts.log.head").write_bytes(head)
+            reopened = AuthorityStore(log, secret=secret)
+            trace.clear()
+            assert reopened.repair_head() is True
+            log_synced_before_head()
+            store = reopened
         finally:
             host_broker.os.fsync = real_fsync
             host_broker.os.replace = real_replace
@@ -1576,8 +1609,145 @@ def t_12a_pending_reconcile_verifies_log_and_current_revision() -> None:
         assert old["verified_final_state"] == 7
 
 
+def t_12b_chain_checked_on_append_and_close() -> None:
+    import os as _os
+
+    import host_broker
+    from host_broker import AuthorityStore, StoreAppendError
+
+    secret = b"host-only-secret-key"
+    with tempfile.TemporaryDirectory() as td:
+        # New store directories: the parent of every directory created is
+        # synced (deepest first) before the store can record anything.
+        synced: list[str] = []
+        real_open, real_fsync = host_broker.os.open, host_broker.os.fsync
+        fd_names: dict[int, str] = {}
+
+        def open_(p, flags, *a, **k):
+            fd = real_open(p, flags, *a, **k)
+            fd_names[fd] = str(Path(p))
+            return fd
+
+        def fsync(fd):
+            if fd in fd_names:
+                synced.append(fd_names[fd])
+            return real_fsync(fd)
+
+        host_broker.os.open, host_broker.os.fsync = open_, fsync
+        try:
+            AuthorityStore(Path(td) / "a" / "b" / "receipts.log", secret=secret)
+        finally:
+            host_broker.os.open, host_broker.os.fsync = real_open, real_fsync
+        assert (Path(td) / "a" / "b").is_dir()
+        if _os.name != "nt":
+            assert synced == [str(Path(td) / "a"), str(Path(td))], synced
+        # An existing directory is already durable: nothing to sync.
+        synced.clear()
+        host_broker.os.open, host_broker.os.fsync = open_, fsync
+        try:
+            AuthorityStore(Path(td) / "a" / "b" / "other.log", secret=secret)
+        finally:
+            host_broker.os.open, host_broker.os.fsync = real_open, real_fsync
+        assert synced == [], synced
+
+        # A non-ASCII MAC in a row or in the head is unverified, never a
+        # TypeError out of hmac.compare_digest.
+        store = AuthorityStore(Path(td) / "mac" / "receipts.log", secret=secret)
+        row = store.append({"kind": "event", "event": "note", "dedup_id": "x"})
+        assert store.verify_record(dict(row, mac="é" * 64)) is False
+        log = Path(td) / "mac" / "receipts.log"
+        head_path = Path(td) / "mac" / "receipts.log.head"
+        good_head = head_path.read_bytes()
+        forged = json.loads(good_head)
+        forged["mac"] = "é" * len(forged["mac"])
+        head_path.write_text(json.dumps(forged, ensure_ascii=False), encoding="utf-8")
+        assert store.verify() is False and store.repair_head() is False
+        head_path.write_bytes(good_head)
+        log.write_text(
+            json.dumps(dict(row, mac="é" * 64), ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        assert store.verify() is False
+
+        # append verifies the whole chain against the signed head from the
+        # same read that supplies seq/prev: an edited earlier row is refused
+        # even though the head still anchors the (untouched) last row.
+        store = AuthorityStore(Path(td) / "chain" / "receipts.log", secret=secret)
+        for dedup in ("a", "b", "c"):
+            store.append({"kind": "event", "event": "note", "dedup_id": dedup})
+        log = Path(td) / "chain" / "receipts.log"
+        lines = log.read_text(encoding="utf-8").split("\n")
+        lines[0] = lines[0].replace('"a"', '"z"')
+        log.write_text("\n".join(lines), encoding="utf-8")
+        tampered = log.read_bytes()
+        try:
+            store.append({"kind": "event", "event": "note", "dedup_id": "d"})
+            raise AssertionError("append onto a chain that does not verify")
+        except StoreAppendError as exc:
+            assert exc.committed is False and exc.unverified is True
+        assert log.read_bytes() == tampered
+
+        # Broker: that refusal denies dispatch as store-unverified, runs no
+        # effect, and keeps dispatch denied until a recover() verifies.
+        broker, store, obs, clock = _make_broker(Path(td) / "deny")
+        first = _freeze_confirm(broker)
+        assert broker.dispatch(
+            first["grant"], operation="set", arguments={"value": 7}, target="setting"
+        )["status"] == "applied"
+        second = _freeze_confirm(broker, "d2", target="other", arguments={"value": 8})
+        log = Path(td) / "deny" / "receipts.log"
+        intact = log.read_bytes()
+        lines = log.read_text(encoding="utf-8").split("\n")
+        lines[0] = lines[0].replace('"d1"', '"dX"')
+        log.write_text("\n".join(lines), encoding="utf-8")
+        tampered = log.read_bytes()
+        got = broker.dispatch(
+            second["grant"], operation="set", arguments={"value": 8}, target="other"
+        )
+        assert got["status"] == "denied" and got["reason"] == "store-unverified", got
+        assert broker.store_ok is False and len(obs.effects) == 1
+        assert log.read_bytes() == tampered
+        log.write_bytes(intact)
+        assert broker.recover()["store_verified"] is True
+        again = broker.dispatch(
+            second["grant"], operation="set", arguments={"value": 8}, target="other"
+        )
+        assert again["status"] == "applied", again
+
+        # Closing reads one verified snapshot: an unreadable log never lets
+        # "no intent row" release a reservation or skip the done marker.
+        broker, store, obs, clock = _make_broker(Path(td) / "close")
+        confirmed = _freeze_confirm(broker)
+        restore = _failing_append(
+            store, when=lambda e: e.get("event") == "pending_reconcile", committed=None
+        )
+        got = broker.dispatch(
+            confirmed["grant"], operation="set", arguments={"value": 7}, target="setting"
+        )
+        restore()
+        assert got["status"] == "pending_reconcile", got
+        key = got["reconcile_key"]
+        pending = broker.pending[key]
+        real_read = store._try_read_text
+        store._try_read_text = lambda: None
+        try:
+            closed = broker._finish(key, pending, None, "not_applied")
+        finally:
+            store._try_read_text = real_read
+        assert closed["status"] == "pending_reconcile", closed
+        assert key in broker.pending
+        assert _events(store, "effect_done") == []
+        # With the log readable and verified, the same close proves the
+        # intent never landed and releases the reservation.
+        broker.store_ok = True
+        closed = broker._finish(key, pending, None, "not_applied")
+        assert closed["status"] == "not_applied" and key not in broker.pending, closed
+        assert obs.effects == []
+
+
 def run() -> int:
     checks = [
+        ("12b chain checked on append + close", t_12b_chain_checked_on_append_and_close),
         ("12b durable order + unreadable log", t_12b_durable_order_and_unreadable_log),
         ("12a pending reconcile verifies log + revision",
          t_12a_pending_reconcile_verifies_log_and_current_revision),
