@@ -1494,9 +1494,18 @@ def t_12b_durable_order_and_unreadable_log() -> None:
             assert (path / "receipts.log.head").read_bytes() == head
             log.write_bytes(log.read_bytes()[:-1])
             assert store.repair_head() is False
-            # A fresh process (the documented residual case) repairs the
-            # one-row lag: the lost "\n" is restored and the log is fsynced
-            # through a fresh descriptor before the head is published.
+            # A second store on the same log in this process inherits the
+            # failure: the ledger is per path and process, not per object.
+            same_process = AuthorityStore(log, secret=secret)
+            trace.clear()
+            assert same_process.repair_head() is False, "new store, same process"
+            assert ("replace", "receipts.log.head") not in trace, trace
+            assert (path / "receipts.log.head").read_bytes() == head
+            # A fresh process (the documented residual case) starts with an
+            # empty ledger and repairs the one-row lag: the lost "\n" is
+            # restored and the log is fsynced through a fresh descriptor
+            # before the head is published.
+            host_broker._UNSYNCED_ROWS.pop(host_broker._path_key(log), None)
             reopened = AuthorityStore(log, secret=secret)
             trace.clear()
             assert reopened.repair_head() is True, "one-row lag + lost delimiter"
@@ -1745,8 +1754,148 @@ def t_12b_chain_checked_on_append_and_close() -> None:
         assert obs.effects == []
 
 
+def t_12b_sync_failures_are_process_wide() -> None:
+    import errno as _errno
+    import os as _os
+    import stat as _stat
+
+    import host_broker
+    from host_broker import AuthorityStore, HostBroker, MockObserver
+
+    secret = b"host-only-secret-key"
+    real_fsync, real_replace, real_open = (
+        host_broker.os.fsync, host_broker.os.replace, host_broker.os.open,
+    )
+
+    def lagged_store(root: Path):
+        """Two rows, the head put back one row behind (a lost head update)."""
+        store = AuthorityStore(root / "receipts.log", secret=secret)
+        store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        behind = (root / "receipts.log.head").read_bytes()
+        store.append({"kind": "event", "event": "note", "dedup_id": "b"})
+        (root / "receipts.log.head").write_bytes(behind)
+        return store, behind
+
+    with tempfile.TemporaryDirectory() as td:
+        # repair_head(): a failed sync marks the row unsynced for the whole
+        # process. The next sync succeeding proves nothing, so neither this
+        # store nor a new one on the same path publishes a head over it.
+        root = Path(td) / "repair"
+        store, behind = lagged_store(root)
+        log, head_path = root / "receipts.log", root / "receipts.log.head"
+        replaced: list[str] = []
+
+        def replace(src, dst, *a, **k):
+            replaced.append(Path(dst).name)
+            return real_replace(src, dst, *a, **k)
+
+        def fsync_fails(fd):
+            raise OSError(_errno.EIO, "injected: fsync failed")
+
+        host_broker.os.replace = replace
+        host_broker.os.fsync = fsync_fails
+        try:
+            assert store.repair_head() is False, "sync failed"
+        finally:
+            host_broker.os.fsync = real_fsync
+        try:
+            assert store.repair_head() is False, "retried sync proves nothing"
+            assert AuthorityStore(log, secret=secret).repair_head() is False, (
+                "a new store in the same process inherits the failure"
+            )
+            assert replaced == [] and head_path.read_bytes() == behind
+        finally:
+            host_broker.os.replace = real_replace
+        # Only a fresh process (empty ledger) may re-anchor it.
+        host_broker._UNSYNCED_ROWS.pop(host_broker._path_key(log), None)
+        assert AuthorityStore(log, secret=secret).repair_head() is True
+
+        # Anchor-only failure during repair: the row synced, so it stays
+        # repairable (remembered as unanchored, not as an unsynced row).
+        root = Path(td) / "anchor"
+        store, behind = lagged_store(root)
+
+        def replace_fails(src, dst, *a, **k):
+            raise OSError(_errno.EIO, "injected: replace failed")
+
+        host_broker.os.replace = replace_fails
+        try:
+            assert store.repair_head() is False
+        finally:
+            host_broker.os.replace = real_replace
+        assert store._unanchored is not None
+        assert store.repair_head() is True and store.verify() is True
+        assert AuthorityStore(root / "receipts.log", secret=secret).verify() is True
+
+        # Directory entries: a failed parent sync leaves the new directory
+        # unconfirmed for the whole process. The construction raises, and
+        # every later one resyncs its parents until that succeeds.
+        if _os.name != "nt":
+            fd_names: dict[int, str] = {}
+            synced: list[str] = []
+
+            def open_(p, flags, *a, **k):
+                fd = real_open(p, flags, *a, **k)
+                fd_names[fd] = str(Path(p))
+                return fd
+
+            def dir_fsync_fails(fd):
+                if _stat.S_ISDIR(_os.fstat(fd).st_mode):
+                    raise OSError(_errno.EIO, "injected: directory fsync failed")
+                return real_fsync(fd)
+
+            def tracing_fsync(fd):
+                if fd in fd_names:
+                    synced.append(fd_names[fd])
+                return real_fsync(fd)
+
+            target = Path(td) / "dirs" / "inner" / "receipts.log"
+            host_broker.os.fsync = dir_fsync_fails
+            try:
+                AuthorityStore(target, secret=secret)
+                raise AssertionError("an unsynced new directory must not be trusted")
+            except OSError:
+                pass
+            finally:
+                host_broker.os.fsync = real_fsync
+            assert target.parent.is_dir()
+            host_broker.os.open, host_broker.os.fsync = open_, tracing_fsync
+            try:
+                AuthorityStore(target, secret=secret)
+                assert synced == [str(Path(td) / "dirs"), str(Path(td))], synced
+                synced.clear()
+                AuthorityStore(target, secret=secret)  # now confirmed durable
+                assert synced == [], synced
+            finally:
+                host_broker.os.open, host_broker.os.fsync = real_open, real_fsync
+
+        # Stored strings with no UTF-8 form (a JSON "\ud800" escape decodes
+        # to a lone surrogate) are unverified, never a UnicodeEncodeError.
+        root = Path(td) / "surrogate"
+        store = AuthorityStore(root / "receipts.log", secret=secret)
+        row = store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        assert store.verify_record(dict(row, dedup_id="\ud800")) is False
+        assert store.verify_record(dict(row, prev="\ud800")) is False
+        assert store.verify_record(dict(row, payload_digest="\ud800")) is False
+        head_path = root / "receipts.log.head"
+        good_head = head_path.read_bytes()
+        forged = dict(json.loads(good_head), payload_digest="\ud800")
+        head_path.write_text(json.dumps(forged), encoding="utf-8")  # ASCII escapes
+        assert store.verify() is False and store.repair_head() is False
+        broker = HostBroker(store, MockObserver())
+        got = broker.recover()  # never raises on stored data
+        assert got["store_verified"] is False and broker.store_ok is False, got
+        head_path.write_bytes(good_head)
+        log = root / "receipts.log"
+        log.write_text(json.dumps(dict(row, dedup_id="\ud800")) + "\n", encoding="utf-8")
+        assert store.verify() is False and store.repair_head() is False
+        got = broker.recover()
+        assert got["store_verified"] is False and broker.store_ok is False, got
+
+
 def run() -> int:
     checks = [
+        ("12b sync failures are process-wide", t_12b_sync_failures_are_process_wide),
         ("12b chain checked on append + close", t_12b_chain_checked_on_append_and_close),
         ("12b durable order + unreadable log", t_12b_durable_order_and_unreadable_log),
         ("12a pending reconcile verifies log + revision",

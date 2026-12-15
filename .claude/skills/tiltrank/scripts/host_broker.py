@@ -186,13 +186,36 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
+def _path_key(path: Path) -> str:
+    """A process-wide identity for a file or directory, stable across stores."""
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+# Process-wide durability ledgers. A failed fsync is a fact about the file or
+# directory, not about the AuthorityStore object that saw it fail, so a new
+# store opened on the same path in the same process must inherit it.
+#   _UNCONFIRMED_DIRS: directories whose entry (in their parent) is not known
+#     to be durable because the parent sync failed. Every store construction
+#     resyncs their parents before anything is recorded inside them.
+#   _UNSYNCED_ROWS: per resolved log path, the payload digests of rows whose
+#     write or fsync failed. repair_head() never anchors them: a retried fsync
+#     after a failed one proves nothing (the kernel may have dropped the dirty
+#     pages and still serve them from the page cache).
+_UNCONFIRMED_DIRS: set[str] = set()
+_UNSYNCED_ROWS: dict[str, set[str]] = {}
+
+
 def _make_dirs_durable(directory: Path) -> None:
     """Create ``directory`` (and missing ancestors) so the entries survive a crash.
 
     ``mkdir`` only makes a new directory's entry durable once its parent is
     synced. Every directory this call creates gets its parent synced, deepest
-    first, before the store can record anything inside it. Directories that
-    already existed are not touched: their entries are already durable.
+    first, before the store can record anything inside it. A directory whose
+    parent sync failed (here, or in an earlier store construction in this
+    process) stays unconfirmed: its parent is synced again on every later
+    construction until one succeeds, and the failure is raised meanwhile, so
+    no store treats an unconfirmed directory as durable. Directories that
+    already existed and were never unconfirmed are left alone.
     """
     directory = Path(directory)
     missing: list[Path] = []
@@ -203,8 +226,17 @@ def _make_dirs_durable(directory: Path) -> None:
             break
         probe = probe.parent
     directory.mkdir(parents=True, exist_ok=True)
-    for created in missing:  # deepest first
-        _fsync_dir(created.parent)
+    for created in missing:
+        _UNCONFIRMED_DIRS.add(_path_key(created))
+    # Deepest first, over the whole existing chain, so an unconfirmed ancestor
+    # created by an earlier, failed construction is retried as well.
+    chain = [directory, *directory.parents]
+    for entry in chain:
+        key = _path_key(entry)
+        if key not in _UNCONFIRMED_DIRS:
+            continue
+        _fsync_dir(entry.parent)  # raises: the entry stays unconfirmed
+        _UNCONFIRMED_DIRS.discard(key)
 
 
 _FSYNC_UNSUPPORTED = frozenset(
@@ -241,10 +273,11 @@ class AuthorityStore:
         # The row this process wrote whose head update then failed. It is the
         # only in-memory knowledge repair_head() trusts beyond the files.
         self._unanchored: dict | None = None
-        # Payload digests of rows whose write or fsync failed in this process.
-        # A retried fsync after a failed one proves nothing (the kernel may
-        # have dropped the dirty pages), so repair_head() never anchors them.
-        self._unsynced: set[str] = set()
+        # Payload digests of rows whose write or fsync failed in this process,
+        # shared by every store on this log path (see _UNSYNCED_ROWS).
+        self._unsynced: set[str] = _UNSYNCED_ROWS.setdefault(
+            _path_key(self.path), set()
+        )
         _make_dirs_durable(self.path.parent)
 
     def _mac(self, payload_digest: str, prev: str) -> str:
@@ -316,7 +349,13 @@ class AuthorityStore:
             return None
         if seq == 0 and digest != GENESIS:
             return None
-        if not _mac_equal(self._anchor_mac(seq, digest), mac):
+        try:
+            expected = self._anchor_mac(seq, digest)
+        except UnicodeEncodeError:
+            # A JSON "\ud800" escape decodes to a lone surrogate that has no
+            # UTF-8 form: such a head was never signed by this store.
+            return None
+        if not _mac_equal(expected, mac):
             return None
         return head
 
@@ -484,9 +523,17 @@ class AuthorityStore:
         if not isinstance(prev, str):
             return False
         body = {k: v for k, v in record.items() if k not in ("payload_digest", "mac")}
-        if _sha256(_canonical(body)) != payload_digest:
+        try:
+            if _sha256(_canonical(body)) != payload_digest:
+                return False
+            expected = self._mac(payload_digest, prev)
+        except (UnicodeEncodeError, ValueError, TypeError, RecursionError):
+            # Stored data that cannot be put in canonical form (a lone
+            # surrogate from a "\ud800" escape, a non-finite number, an
+            # unserialisable or absurdly nested value) was never written by
+            # this store: it is unauthenticated, not an error.
             return False
-        return _mac_equal(self._mac(payload_digest, prev), mac)
+        return _mac_equal(expected, mac)
 
     def verify(self) -> bool:
         """Verify every row, the append-only chain, and the tail anchor.
@@ -582,9 +629,12 @@ class AuthorityStore:
         names a row the disk was not asked to keep. If an earlier fsync of
         that row failed in the same boot, Linux may have marked its pages clean
         without writing them: the row still reads back from the page cache and
-        the new fsync succeeds, yet the bytes never reach disk. The store
-        cannot detect that case; it is why a failed row fsync raises and leaves
-        the head untouched instead of trusting a retry.
+        the new fsync succeeds, yet the bytes never reach disk. A failure this
+        process saw (in ``append`` or in an earlier repair, through any store
+        on the same log path) is recorded process-wide and the row is never
+        anchored; a failure seen by a process that has since exited cannot be
+        detected, which is why a failed row fsync raises and leaves the head
+        untouched instead of trusting a retry.
         Returns ``verify()``.
         """
         if self.verify():
@@ -642,10 +692,20 @@ class AuthorityStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             _fsync_dir(self.path.parent)
-            if not current:
-                self._write_head(last)
         except OSError:
+            # The same rule as append(): once a sync of this row has failed, a
+            # later one that succeeds proves nothing, so no store in this
+            # process may anchor it.
+            self._unsynced.add(last["payload_digest"])
             return False
+        if not current:
+            try:
+                self._write_head(last)
+            except OSError:
+                # The row is durable; only the anchor update failed. That is
+                # the repairable case, so remember the row, not a sync failure.
+                self._unanchored = last
+                return False
         if not self.verify():
             return False
         self._unanchored = None
@@ -788,7 +848,11 @@ class HostBroker:
         re-anchored first (``AuthorityStore.repair_head``), and only when every
         row authenticates and chains; authority resumes only after ``verify()``
         then passes. Advisory history belongs in its own log, never in the
-        authority store effects resume from.
+        authority store effects resume from. ``recover()`` never raises on
+        stored data: an unreadable log, an undecodable or forged head (a bad
+        MAC, a non-ASCII MAC, a lone surrogate) or an unauthenticated row
+        all end here as ``store_verified: False`` with ``store_ok`` cleared,
+        and recovery stops there without reading pending state from the log.
 
         From a verified store: every intent row consumed its grant; an intent
         without an ``effect_done`` row is still pending; an ``effect_applied``

@@ -194,23 +194,40 @@ and after `os.replace` publishes a head the containing directory is synced, so a
 crash cannot leave a signed head over a row the disk never kept or roll the head
 back. Store directories the constructor creates are made durable before
 anything is recorded in them: the parent of every directory it creates is
-synced, deepest first; directories that already existed are left alone.
+synced, deepest first. If one of those syncs fails, the constructor raises and
+the directory stays **unconfirmed** for the life of the process: every later
+`AuthorityStore` construction whose path runs through it syncs its parent again
+(and raises again while that fails), and only a successful sync confirms it.
+Directories that already existed and were never unconfirmed are left alone.
 Directory sync is skipped on Windows, which cannot open a directory for
 `fsync`, and on filesystems that report it unsupported.
 
 `repair_head()` publishes a head only after `fsync`ing the log through a fresh
 descriptor (and syncing its directory), whether or not the newline needed
 restoring, because the row may have been written by a process that never got
-to sync it. A row whose own write or `fsync` failed **in this process** is never
+to sync it. A row whose write or `fsync` failed **in this process** is never
 re-anchored: after a failed `fsync`, Linux may mark the pages clean without
 writing them, so a retried `fsync` succeeds while the bytes never reach disk.
-That store stays `store-unverified` for the life of the process. The residual
-limit: a new process (or one that did not see the failure) cannot tell such a
-row apart from a durable one, because it still reads back from the page cache.
-A host that needs that case closed must restart only after a reboot, or treat
-any failed `fsync` as fatal for the store. MAC fields read from the store are
-untrusted data: a non-ASCII `mac` is simply invalid (unverified), never an
-exception. `verify_record()`
+The failure is recorded process-wide, keyed by the resolved log path, whether
+it happened in `append()` or in an earlier `repair_head()` sync, so neither the
+store that saw it nor a new `AuthorityStore` opened on the same log in the same
+process ever anchors that row; the store stays `store-unverified` for the life
+of the process. A repair whose sync succeeded but whose head write failed is
+different: the row is durable, only the anchor is stale, and a later
+`repair_head()` may still publish it. The residual limit: a new process (or one
+that did not see the failure) cannot tell such a row apart from a durable one,
+because it still reads back from the page cache. A host that needs that case
+closed must restart only after a reboot, or treat any failed `fsync` as fatal
+for the store.
+
+Fields read from the store are untrusted data and never raise. A non-ASCII
+`mac` is simply invalid, and so is any string with no UTF-8 form (a JSON
+`"\ud800"` escape decodes to a lone surrogate) in a head or a row: the head
+reads as missing and the row as unauthenticated. `recover()` therefore never
+raises on stored data: an unreadable log, an invalid or forged head, or an
+unauthenticated row all end with `store_verified: False`, `store_ok` cleared,
+and no pending state read from the log, until a later `recover()` verifies.
+`verify_record()`
 detects an edited row even when an attacker recomputes the plain content digest,
 because the HMAC secret is host-side only and is never written to the log or the
 anchor.
