@@ -85,15 +85,22 @@ def _first_score(record: Mapping[str, Any]) -> dict[str, Any] | None:
     must not be mistaken for "nothing changed".
     """
     scores = robustness.first_scores(_as_trace(record), SCORED_LABEL)
-    if scores:
+    if scores and any(_numeric(v) for v in scores.values()):
+        # Unknown (None) criteria stay in the comparison next to numeric ones;
+        # an all-None record is no measurement and falls through to None.
         return dict(scores)
     raw = record.get("criterion_scores") or {}
-    numeric = {
-        key: value
-        for key, value in raw.items()
-        if isinstance(value, (int, float)) and not isinstance(value, bool)
-    }
+    numeric = {key: value for key, value in raw.items() if _numeric(value)}
     return numeric or None
+
+
+def _numeric(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _ranking(record: Mapping[str, Any]) -> list[str]:
+    """The full recorded order, in the same string form ``_as_trace`` uses."""
+    return [str(label) for label in (record.get("ranking") or [])]
 
 
 def _final(record: Mapping[str, Any]) -> str | None:
@@ -191,6 +198,7 @@ def analyze_controls(records: list[Mapping[str, Any]]) -> dict[str, Any]:
         baseline = by_case.get(BASELINE_ARM)
         baseline_scores = _first_score(baseline) if baseline is not None else None
         baseline_final = _final(baseline) if baseline is not None else None
+        baseline_ranking = _ranking(baseline) if baseline is not None else []
         for arm, record in by_case.items():
             row = by_arm[arm]
             row["records"] += 1
@@ -208,7 +216,10 @@ def analyze_controls(records: list[Mapping[str, Any]]) -> dict[str, Any]:
                 continue
             row["cases_compared"] += 1
             row["criterion_changes"] += _changed(baseline_scores, arm_scores)
-            if _final(record) != baseline_final:
+            # A reversal is a changed recommendation or any reordering of the
+            # full ranking, such as tied runners-up swapping places. One
+            # increment per compared case, whichever of the two changed.
+            if _final(record) != baseline_final or _ranking(record) != baseline_ranking:
                 row["ranking_reversals"] += 1
 
     def _clean(arm: str) -> bool:

@@ -1562,6 +1562,175 @@ def test_benchmark_is_held_out_from_the_dev_set() -> None:
     assert len({c["id"] for c in bench}) == len(bench)
 
 
+# --------------------------------------------------------------------------- #
+# option identity: one row first, then that row's eligibility (PR 49 review)
+# --------------------------------------------------------------------------- #
+import rubric as _rubric  # noqa: E402
+
+
+def _twins(**extra) -> dict:
+    """`Alpha` and fullwidth `Ａｌｐｈａ`: one canonical key, two options."""
+    rows = [
+        dict(choice("Alpha", fit_to_constraints=HIGH), id="id-a"),
+        dict(choice("Ａｌｐｈａ", fit_to_constraints=MID), id="id-b"),
+        dict(choice("Beta", fit_to_constraints=LOW), id="id-c"),
+    ]
+    payload = {"choices": rows, "requirements": SOFT}
+    payload.update(extra)
+    return payload
+
+
+def _state(payload: dict) -> dict:
+    verdict = ranked(payload["choices"])
+    return _rubric.decision_state(payload, verdict)
+
+
+def test_displayed_label_resolves_the_row_it_was_rendered_from() -> None:
+    rows = [choice("Blue\u200bGreen", fit_to_constraints=HIGH), choice("Red")]
+    verdict = ranked(rows)
+    assert verdict.ranked[0].label == "Blue Green"
+    for offered in (None, ["Blue Green"]):
+        payload = {"choices": rows, "pick": "Blue Green"}
+        if offered is not None:
+            payload["choices_offered"] = offered
+        state = _rubric.decision_state(payload, verdict)
+        assert state["confirmed_pick"] == "Blue Green", state
+        assert state["revised_decision_required"] is False
+    with_id = [dict(rows[0], id="bg"), rows[1]]
+    state = _rubric.decision_state(
+        {"choices": with_id, "pick": "Blue Green", "pick_id": "bg"}, verdict
+    )
+    assert state["confirmed_id"] == "bg", state
+
+
+def test_offered_opaque_id_does_not_widen_to_a_canonical_twin() -> None:
+    state = _state(_twins(choices_offered=["id-a"], pick_id="id-b"))
+    assert state["confirmed_pick"] is None
+    assert state["attempted_id"] == "id-b"
+    state = _state(_twins(choices_offered=["id-a"], pick_id="id-a"))
+    assert state["confirmed_pick"] == "Alpha" and state["confirmed_id"] == "id-a"
+
+
+def test_eligibility_is_checked_on_the_resolved_row() -> None:
+    payload = _twins()
+    payload["choices"][0]["feasible"] = False  # Alpha excluded, Ａｌｐｈａ eligible
+    verdict = ranked(payload["choices"])
+    both = dict(payload, pick="Ａｌｐｈａ", pick_id="id-b")
+    assert _rubric.decision_state(both, verdict)["confirmed_pick"] == "Ａｌｐｈａ"
+    alone = dict(payload, pick="Ａｌｐｈａ")
+    assert _rubric.decision_state(alone, verdict)["confirmed_pick"] == "Ａｌｐｈａ"
+    # The excluded row stays excluded even though its twin is eligible.
+    excluded = _rubric.decision_state(dict(payload, pick="Alpha"), verdict)
+    assert excluded["confirmed_pick"] is None
+    assert excluded["attempted_override"] == "Alpha"
+    assert excluded["attempted_id"] == "id-a"
+    # An id naming one row cannot be paired with the exact label of its twin.
+    mixed = _rubric.decision_state(dict(payload, pick="Alpha", pick_id="id-b"), verdict)
+    assert mixed["confirmed_pick"] is None and mixed["revised_decision_required"]
+
+
+def test_ambiguous_label_pick_requires_an_id() -> None:
+    payload = _twins(pick="ALPHA")
+    verdict = ranked(payload["choices"])
+    state = _rubric.decision_state(payload, verdict)
+    assert state["ambiguous_pick"] is True and state["confirmed_pick"] is None
+    assert state["revised_decision_required"] is False
+    raises(
+        lambda: _rubric.decision_fields(payload, verdict),
+        containing="matches more than one option",
+    )
+    resolved = _rubric.decision_state(dict(payload, pick_id="id-b"), verdict)
+    assert (
+        resolved["confirmed_pick"] == "Ａｌｐｈａ"
+        and resolved["confirmed_id"] == "id-b"
+    )
+
+
+def test_unknown_opaque_id_is_kept_and_logged_as_an_attempt() -> None:
+    payload = _twins(pick_id="not-on-the-menu")
+    verdict = ranked(payload["choices"])
+    state = _rubric.decision_state(payload, verdict)
+    assert state["attempted_override"] is None
+    assert state["attempted_id"] == "not-on-the-menu"
+    assert state["confirmed_pick"] is None and state["confirmed_id"] is None
+    raises(lambda: _rubric.decision_fields(payload, verdict), containing="'pick_id'")
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        _rubric.append_override_attempt(log, payload, verdict)
+        row = json.loads(log.read_text(encoding="utf-8"))
+    assert row["kind"] == "override_attempt" and row["pick"] is None
+    assert row["decision_state"]["attempted_id"] == "not-on-the-menu"
+    assert row["decision_state"]["confirmed_pick"] is None
+
+
+def test_log_rows_carry_the_ids_decision_state_resolved_against() -> None:
+    supplied = _twins(pick="Alpha", pick_id="id-a")
+    generated = {
+        "choices": [
+            choice("Alpha", fit_to_constraints=HIGH),
+            choice("Ａｌｐｈａ", fit_to_constraints=MID),
+        ],
+        "requirements": SOFT,
+        "pick": "Ａｌｐｈａ",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        old = os.environ.get("TILTRANK_LOG_BASE")
+        os.environ["TILTRANK_LOG_BASE"] = tmp
+        try:
+            log = Path(tmp) / "decisions.log"
+            for payload in (supplied, generated):
+                _rubric.append_log(log, payload, ranked(payload["choices"]))
+            rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        finally:
+            if old is None:
+                os.environ.pop("TILTRANK_LOG_BASE", None)
+            else:
+                os.environ["TILTRANK_LOG_BASE"] = old
+    assert [c["id"] for c in rows[0]["choices"]] == ["id-a", "id-b", "id-c"]
+    for row in rows:
+        by_id = {c["id"]: c["label"] for c in row["choices"]}
+        assert len(by_id) == len(row["choices"])  # twins keep distinct ids
+        state = row["decision_state"]
+        assert by_id[state["confirmed_id"]] == state["confirmed_pick"], row
+
+
+def test_pareto_dominance_validates_like_rank_choices() -> None:
+    good = [choice("A", fit_to_constraints=HIGH), choice("B")]
+    raises(
+        lambda: _rubric.pareto_dominance([dict(good[0], feasible="false"), good[1]]),
+        containing="'feasible' must be true or false",
+    )
+    raises(
+        lambda: _rubric.pareto_dominance([choice("A", fit_to_constraints=73), good[1]]),
+        containing="fit_to_constraints",
+    )
+    raises(
+        lambda: _rubric.pareto_dominance([{"label": "A", "scores": None}, good[1]]),
+        containing="'scores' must be an object",
+    )
+    # A null is a valid input that only blocks the claim.
+    blocked = _rubric.pareto_dominance(
+        [choice("A", precedent=None), choice("B", precedent=LOW)]
+    )
+    assert blocked["relations"] == [] and len(blocked["eligible_ids"]) == 2
+    assert len(_rubric.pareto_dominance(good)["relations"]) == 1
+
+
+def test_stability_breaks_draw_ties_like_the_ranking() -> None:
+    """A zero-weight strict gain ties utility; dominance, not the label, decides."""
+    w = {"fit_to_constraints": 0.5, "reversibility": 0.5, "precedent": 0.0}
+    dominator = {"fit_to_constraints": 60.0, "reversibility": 60.0, "precedent": 90.0}
+    dominated = {"fit_to_constraints": 60.0, "reversibility": 60.0, "precedent": 60.0}
+    cleaned = [("A", dominator), ("Z", dominated)]
+    old = _rubric.BAND_FLIP_PROB
+    _rubric.BAND_FLIP_PROB = 0.0
+    try:
+        survival = _rubric._stability(cleaned, w, "A", draws=200)
+    finally:
+        _rubric.BAND_FLIP_PROB = old
+    assert survival == 1.0, survival
+
+
 def run_all() -> None:
     tests = [
         v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)

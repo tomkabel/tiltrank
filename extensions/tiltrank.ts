@@ -116,6 +116,80 @@ function renderRows(question: QuestionItem): RenderedRow[] {
 	return rows;
 }
 
+interface MultiSelectAnswer {
+	/** Option indexes in answer order, each at most once. */
+	selected: number[];
+	/** Free text that names no offered row: unscored, never a pick. */
+	other: string[];
+	/** Text that names more than one row; needs a row number instead. */
+	ambiguous: string[];
+}
+
+/**
+ * Map a comma-separated multi-select answer back to option rows.
+ *
+ * A token that is a row number (1-based, as rendered) selects that row.
+ * Otherwise the longest run of comma-joined tokens that equals exactly one
+ * option's label (or its rendered row text) selects it, so `Fast, cheap`
+ * typed out still selects the one option it names. Text matching several
+ * rows is reported as ambiguous instead of resolving to the first.
+ */
+function parseMultiSelect(
+	answer: string,
+	question: QuestionItem,
+	rows: RenderedRow[],
+): MultiSelectAnswer {
+	const parts = answer.split(",");
+	const labels = question.options.map((o) => bareLabel(o.label));
+	const rowTexts = rows.map((r) => bareLabel(r.text));
+	const selected: number[] = [];
+	const other: string[] = [];
+	const ambiguous: string[] = [];
+	const select = (index: number) => {
+		if (!selected.includes(index)) selected.push(index);
+	};
+	const matches = (text: string): number[] => {
+		const byLabel = labels.flatMap((l, i) => (l === text ? [i] : []));
+		if (byLabel.length > 0) return byLabel;
+		return rows.flatMap((r, n) =>
+			rowTexts[n] === text && r.index !== null ? [r.index] : [],
+		);
+	};
+	let i = 0;
+	while (i < parts.length) {
+		const token = bareLabel(parts[i]);
+		if (token === "") {
+			i++;
+			continue;
+		}
+		if (/^\d+$/.test(token)) {
+			const n = Number(token);
+			if (n >= 1 && n <= rows.length) {
+				select(rows[n - 1].index as number);
+				i++;
+				continue;
+			}
+		}
+		let consumed = 0;
+		for (let j = parts.length; j > i; j--) {
+			const text = bareLabel(parts.slice(i, j).join(","));
+			const hit = matches(text);
+			if (hit.length === 1) select(hit[0]);
+			else if (hit.length > 1) {
+				if (!ambiguous.includes(text)) ambiguous.push(text);
+			} else continue;
+			consumed = j - i;
+			break;
+		}
+		if (consumed === 0) {
+			if (!other.includes(token)) other.push(token);
+			consumed = 1;
+		}
+		i += consumed;
+	}
+	return { selected, other, ambiguous };
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "tiltrank",
@@ -249,12 +323,14 @@ export default function (pi: ExtensionAPI) {
 			try {
 				if (q.multiSelect) {
 					// ctx.ui.select is single-choice; multiSelect falls back to a
-					// free-text ask naming the options. Split the answer back into
-					// offered labels and Other text, so an unscored name is never
-					// returned as if it had been on the menu.
+					// free-text ask over numbered rows. The row number is the
+					// selection token, so a label containing a comma ("Fast, cheap")
+					// and two rows sharing a label stay individually selectable.
+					const rows = renderRows(q).filter((r) => r.index !== null);
+					const menu = rows.map((r, n) => `${n + 1}) ${r.text}`).join("; ");
 					const raw = await attempt(() =>
 						ctx.ui.input(
-							`${q.question} — pick any of: ${offered.join("; ")} (comma-separated)`,
+							`${q.question} — pick any of: ${menu} (row numbers, comma-separated)`,
 							"your picks",
 							{ signal: deadline },
 						),
@@ -262,27 +338,25 @@ export default function (pi: ExtensionAPI) {
 					const early = settled(raw);
 					if (early) return early;
 					if (!raw.ok || raw.value === undefined) return declinedReply();
-					const parts = raw.value.split(",").map(bareLabel).filter(Boolean);
-					if (parts.length === 0) return declinedReply();
-					const picks = [...new Set(parts.filter((p) => offered.includes(p)))];
-					const other = [...new Set(parts.filter((p) => !offered.includes(p)))];
+					const { selected, other, ambiguous } = parseMultiSelect(raw.value, q, rows);
+					if (selected.length === 0 && other.length === 0 && ambiguous.length === 0) {
+						return declinedReply();
+					}
+					const picks = selected.map((i) => bareLabel(q.options[i].label));
 					// Without ids this is exactly {timedOut, picks, other}; with ids,
-					// add a pickIds array aligned with picks (first matching id wins
-					// when two labels normalise to the same text). Echo the menu
+					// add a pickIds array aligned with picks, one per selected row.
+					// A label typed as text that names several rows selects none of
+					// them and comes back as `ambiguous`: the agent re-asks by row
+					// number rather than guess which one was meant. Echo the menu
 					// revision so the record can be compared with the offered menu.
 					const body: Record<string, unknown> = { timedOut: false, picks, other };
-					const idByLabel = new Map<string, string>();
-					for (const o of q.options) {
-						if (
-							typeof o.id === "string" &&
-							o.id.trim() &&
-							!idByLabel.has(bareLabel(o.label))
-						) {
-							idByLabel.set(bareLabel(o.label), o.id);
-						}
-					}
-					if (idByLabel.size > 0) {
-						body.pickIds = picks.map((p) => idByLabel.get(p) ?? null);
+					if (ambiguous.length > 0) body.ambiguous = ambiguous;
+					const hasIds = q.options.some((o) => typeof o.id === "string" && o.id.trim());
+					if (hasIds) {
+						body.pickIds = selected.map((i) => {
+							const id = q.options[i].id;
+							return typeof id === "string" && id.trim() ? id : null;
+						});
 					}
 					if (typeof q.revision === "string") body.revision = q.revision;
 					return reply(body);

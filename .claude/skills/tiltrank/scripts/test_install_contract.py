@@ -525,18 +525,50 @@ def check_loaded_skill(profile_dir, harness: str, checkout_root=ROOT) -> dict:
     }
 
 
-def apply_installer_action(state: dict, action: str) -> dict:
+# The `-a` agent names the skills CLI takes, mapped to the state keys above.
+INSTALL_HARNESS_ALIASES = {"claude-code": "claude"}
+
+
+def _install_harnesses(harnesses) -> tuple[str, ...]:
+    if isinstance(harnesses, str):
+        harnesses = (harnesses,)
+    keys: list[str] = []
+    for name in harnesses:
+        key = INSTALL_HARNESS_ALIASES.get(str(name), str(name))
+        if key not in INSTALL_HARNESS_KEYS:
+            raise ValueError(f"unknown harness: {name!r}")
+        if key not in keys:
+            keys.append(key)
+    if not keys:
+        raise ValueError("select at least one harness")
+    return tuple(keys)
+
+
+def apply_installer_action(
+    state: dict,
+    action: str,
+    harnesses=INSTALL_HARNESS_KEYS,
+    checkout_root=ROOT,
+) -> dict:
     """Apply an installer action to profile-ish state; never mutate the input.
 
     Keys starting `tiltrank:` belong to the installer. Everything else is the
     user's and passes through untouched, including on `remove`.
+
+    ``harnesses`` is the `-a` selection (state keys or the CLI's agent names,
+    so ``claude-code`` means ``claude``): only those harnesses gain a key on
+    `install` and lose it on `remove`, so "installed only pi" stays
+    expressible. The digest comes from ``checkout_root``, the same parameter
+    :func:`diagnose_profile` and :func:`check_loaded_skill` take, so one test
+    can model an install of a scratch checkout and diagnose against it.
     """
     if not isinstance(state, dict):
         raise TypeError("state must be a dict")
+    selected = _install_harnesses(harnesses)
     out = copy.deepcopy(state)
     if action == "install":
-        digest = skill_digest(ROOT / ".claude/skills/tiltrank")
-        for harness in INSTALL_HARNESS_KEYS:
+        digest = skill_digest(pathlib.Path(checkout_root) / ".claude/skills/tiltrank")
+        for harness in selected:
             out[f"tiltrank:{harness}"] = f"sha256:{digest}"
         out["tiltrank:installer"] = f"skills@{INSTALLER_PINS['skills_cli']['version']}"
         return out
@@ -544,8 +576,13 @@ def apply_installer_action(state: dict, action: str) -> dict:
         # Same inputs, same state: a second run writes nothing new.
         return out
     if action == "remove":
-        for key in [k for k in out if str(k).startswith(INSTALL_OWNED_PREFIX)]:
-            del out[key]
+        for harness in selected:
+            out.pop(f"tiltrank:{harness}", None)
+        # The installer's own bookkeeping goes only once no harness still
+        # carries a copy; removing pi alone must not orphan the claude copy.
+        if not any(f"tiltrank:{h}" in out for h in INSTALL_HARNESS_KEYS):
+            for key in [k for k in out if str(k).startswith(INSTALL_OWNED_PREFIX)]:
+                del out[key]
         return out
     raise ValueError(f"unknown installer action: {action!r}")
 
@@ -704,6 +741,95 @@ def test_diagnose_profile_negative_and_healthy_cases() -> None:
         assert any(i["code"] == "missing_extension" for i in issues), issues
 
 
+def _copy_skill(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """The digest-defining files only: what a copied install carries."""
+    for rel in DIGEST_FILES:
+        (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dst / rel).write_bytes((src / rel).read_bytes())
+
+
+def _stale_skill(dst: pathlib.Path) -> None:
+    dst.mkdir(parents=True, exist_ok=True)
+    (dst / "SKILL.md").write_text("stale copy", encoding="utf-8")
+
+
+def test_diagnose_profile_covers_every_documented_code() -> None:
+    """One minimal scratch profile per branch; deleting a branch turns it red."""
+    checkout = ROOT / ".claude/skills/tiltrank"
+
+    def codes(home, harness):
+        return [i["code"] for i in diagnose_profile(home, harness)]
+
+    # Hermes: an empty profile loads nothing; that is missing_skill, not healthy.
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        issues = diagnose_profile(home, "hermes")
+        assert [i["code"] for i in issues] == ["missing_skill"], issues
+        assert issues[0]["path"] == str(home / ".hermes")
+
+    # Hermes: external_dirs names a real directory with no tiltrank inside.
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        empty = home / "skills-dir"
+        empty.mkdir()
+        config = home / ".hermes/config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"skills:\n  external_dirs:\n    - {empty}\n", "utf-8")
+        issues = diagnose_profile(home, "hermes")
+        assert [i["code"] for i in issues] == ["missing_skill"], issues
+        assert issues[0]["path"] == str(empty)
+
+        # The same external dir holding an old copy is stale_external.
+        _stale_skill(empty / "tiltrank")
+        issues = diagnose_profile(home, "hermes")
+        assert [i["code"] for i in issues] == ["stale_external"], issues
+        assert issues[0]["path"] == str(empty / "tiltrank")
+
+        # Refreshing that copy from the checkout makes the profile healthy.
+        _copy_skill(checkout, empty / "tiltrank")
+        assert codes(home, "hermes") == []
+
+    # Claude: no copy, an exact copy, a stale copy.
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        issues = diagnose_profile(home, "claude")
+        assert [i["code"] for i in issues] == ["missing_skill"], issues
+        assert issues[0]["path"] == str(home / ".claude/skills")
+        local = home / ".claude/skills/tiltrank"
+        _copy_skill(checkout, local)
+        assert codes(home, "claude") == [] and codes(home, "claude-code") == []
+        (local / "SKILL.md").write_text("edited after install", encoding="utf-8")
+        issues = diagnose_profile(home, "claude")
+        assert [i["code"] for i in issues] == ["stale_shadow"], issues
+        assert issues[0]["expected_digest"] != issues[0]["actual_digest"]
+
+    # pi: extension present, skill link missing / stale dir / stray file.
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        settings = home / PI_AGENT_DIR / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(
+            json.dumps({"packages": [str(ROOT / "extensions")]}), "utf-8"
+        )
+        link = home / PI_AGENT_DIR / "skills/tiltrank"
+        assert codes(home, "pi") == ["missing_skill"]
+        _stale_skill(link)
+        assert codes(home, "pi") == ["stale_shadow"]
+        for child in link.iterdir():
+            child.unlink()
+        link.rmdir()
+        link.write_text("not a directory", encoding="utf-8")
+        assert codes(home, "pi") == ["stale_shadow"]
+
+    for fn in (diagnose_profile, check_loaded_skill):
+        try:
+            fn(ROOT, "vscode")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{fn.__name__} accepted an unknown harness")
+
+
 def test_apply_installer_action_is_scoped_and_idempotent() -> None:
     state = {"tiltrank:claude": "old", "user:keep": "x", "unrelated": {"a": 1}}
     installed = apply_installer_action(state, "install")
@@ -720,6 +846,44 @@ def test_apply_installer_action_is_scoped_and_idempotent() -> None:
         pass
     else:
         raise AssertionError("unknown installer action was accepted")
+
+    # "-a pi" installs pi only: no claude or hermes key appears.
+    only_pi = apply_installer_action({"user:keep": "x"}, "install", harnesses=["pi"])
+    assert "tiltrank:pi" in only_pi, only_pi
+    assert "tiltrank:claude" not in only_pi and "tiltrank:hermes-agent" not in only_pi
+    # The README's own `-a` names resolve to the state keys.
+    readme_set = apply_installer_action(
+        {}, "install", harnesses=["claude-code", "hermes-agent", "pi"]
+    )
+    assert readme_set == apply_installer_action({}, "install"), readme_set
+    for bad in ([], ["vscode"]):
+        try:
+            apply_installer_action({}, "install", harnesses=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"harness selection {bad!r} was accepted")
+    # Removing one harness keeps the others and the installer record.
+    partial = apply_installer_action(installed, "remove", harnesses=["pi"])
+    assert "tiltrank:pi" not in partial and "tiltrank:claude" in partial
+    assert "tiltrank:installer" in partial
+    assert apply_installer_action(
+        partial, "remove", harnesses=["claude", "hermes-agent"]
+    ) == {"user:keep": "x", "unrelated": {"a": 1}}
+
+    # The digest is the supplied checkout's, matching what diagnose_profile
+    # and check_loaded_skill compare against for that same checkout.
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = pathlib.Path(tmp)
+        skill = scratch / ".claude/skills/tiltrank"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").write_text("scratch skill", encoding="utf-8")
+        (skill / "scripts/rubric.py").write_text("# scratch", encoding="utf-8")
+        scratch_install = apply_installer_action(
+            {}, "install", harnesses=["claude"], checkout_root=scratch
+        )
+        assert scratch_install["tiltrank:claude"] == f"sha256:{skill_digest(skill)}"
+        assert scratch_install["tiltrank:claude"] != installed["tiltrank:claude"]
 
 
 def test_install_qualification_missing_binary_is_an_explicit_skip() -> None:
@@ -750,6 +914,27 @@ def test_docs_state_runtime_requirements_and_recovery() -> None:
         "no qualification credit",
     ):
         assert term in readme, term
+
+
+def test_docs_quote_the_installer_pins() -> None:
+    """The pins are facts the docs state; a doc edit that drifts goes red."""
+    pins = installer_pins()
+    skills = pins["skills_cli"]
+    pi = pins["pi"]
+    # The version table rows carry version and tested date together.
+    assert f"`skills@{skills['version']}`, tested {skills['tested_date']}" in README
+    assert f"pi {pi['version']}, tested {pi['tested_date']}" in README
+    assert f"npx skills@{skills['version']} add" in README
+    porting = (ROOT / "docs/porting-hermes-pi.md").read_text(encoding="utf-8")
+    assert f"v{pi['version']}" in porting and pi["tested_date"] in porting
+    # No other installer version is named in either doc. The README names no
+    # other pi version either; the porting doc keeps dated historical captures
+    # ("captured 2026-09-18, pi 0.84.4"), so only its pinned line is checked.
+    for name, text in (("README.md", README), ("porting-hermes-pi.md", porting)):
+        for found in re.findall(r"skills@(\d+\.\d+\.\d+)", text):
+            assert found == skills["version"], (name, found)
+    for found in re.findall(r"\bpi (\d+\.\d+\.\d+)", README):
+        assert found == pi["version"], ("README.md", found)
 
 
 EXTENSIONS = ROOT / "extensions"

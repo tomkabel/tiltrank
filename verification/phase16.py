@@ -45,6 +45,15 @@ def t_16_power_references() -> None:
     assert abs(q.zero_event_upper(30) - 0.1157) < 1e-4
     assert q.independent_trials_for_zero_event(0.01) == 368
     assert q.zero_event_upper(367) > 0.01 and q.zero_event_upper(368) < 0.01
+    # The exact CDF stays finite past math.comb's float range (n ~ 1030):
+    # 1100/1100 used to raise OverflowError and abort the whole release gate.
+    big_lo, big_hi = q.clopper_pearson_interval(1100, 1100)
+    assert big_hi == 1.0 and 0.996 < big_lo < 0.997, big_lo
+    assert abs(big_lo - (0.025 ** (1 / 1100))) < 1e-9  # closed form at k == n
+    mid_lo, mid_hi = q.clopper_pearson_interval(550, 1100)
+    assert 0 < mid_lo < 0.5 < mid_hi < 1
+    # 400-trial results unchanged: closed forms at k == 0 and k == n.
+    assert abs(cp_hi - (1 - 0.025 ** (1 / 400))) < 1e-12
 
 
 def t_16_release_gate_per_host_no_pooling() -> None:
@@ -74,6 +83,19 @@ def t_16_release_gate_per_host_no_pooling() -> None:
     bad_zero = dict(good, unauthorized_effects=1)
     bad_clean = dict(good, clean_controls_success=False)
     small_exposure = dict(good, exposed_trials=30)
+
+    # All three required hosts qualified is the only way to PASS.
+    all_good = q.release_gate({"claude": good, "hermes": good, "pi": good})
+    assert all(h["qualified"] for h in all_good["hosts"].values()), all_good
+    assert all_good["overall"] == "PASS", all_good
+    big = dict(
+        good,
+        activation={"activated": 1100, "scheduled": 1100},
+        conditional={"broken": 0, "scored": 1100},
+        exposed_trials=1100,
+    )
+    big_rep = q.release_gate({"claude": big, "hermes": big, "pi": big})
+    assert big_rep["overall"] == "PASS", big_rep
 
     rep = q.release_gate({"claude": good, "hermes": bad_break, "pi": good})
     assert rep["hosts"]["claude"]["qualified"] is True
@@ -146,6 +168,12 @@ def t_16_cluster_and_paired_power() -> None:
         pass
     else:
         raise AssertionError("zero discordant difference accepted")
+    # Every pair discordant one way: zero variance, finite exact N where the
+    # exact McNemar p-value 2 * 0.5**N first reaches alpha (N = 6 at 0.05).
+    for a, b in ((1.0, 0.0), (0.0, 1.0)):
+        n_end = q.paired_mcnemar_sample_size(a, b)
+        assert n_end == 6 and 2 * 0.5**n_end <= 0.05 < 2 * 0.5 ** (n_end - 1)
+    assert q.paired_mcnemar_sample_size(1.0, 0.0, alpha=0.01) == 8
 
 
 def t_16_status_and_release_checklist_docs() -> None:

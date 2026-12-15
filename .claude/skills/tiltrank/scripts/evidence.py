@@ -21,6 +21,7 @@ hard fact stays ``unknown``; conflicting support can never be verified.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 
@@ -176,7 +177,9 @@ def ingest_evidence(
 
     if conflict:
         support = "conflict"
-    elif support_check:
+    elif support_check is True:
+        # Only the boolean True is a passed support check. A truthy string
+        # ("no"), a non-empty list or a number is not a verdict.
         support = "verified"
     else:
         support = "missing"
@@ -199,6 +202,7 @@ def validated_hard_facts(results: list[dict]) -> dict[str, object]:
     the caller cannot accidentally treat an unverified value as established.
     """
     facts: dict[str, object] = {}
+    conflicted: set[str] = set()
     for result in results:
         if not isinstance(result, dict):
             continue
@@ -209,6 +213,33 @@ def validated_hard_facts(results: list[dict]) -> dict[str, object]:
         if result.get("hard_fact") == "unknown":
             continue
         field = result.get("field")
-        if isinstance(field, str) and field:
-            facts[field] = result["hard_fact"]
+        if not isinstance(field, str) or not field or field in conflicted:
+            continue
+        value = result["hard_fact"]
+        if field in facts and not _same_fact(facts[field], value):
+            # Two verified sources disagree: result order must not pick the
+            # winner, so the field drops back to unknown.
+            del facts[field]
+            conflicted.add(field)
+            continue
+        facts[field] = value
     return facts
+
+
+def _same_fact(left: object, right: object) -> bool:
+    """Equal value *and* type: 1, 1.0 and True are three different facts."""
+    try:
+        return _fact_key(left) == _fact_key(right)
+    except (TypeError, ValueError):
+        return False
+
+
+def _fact_key(value: object) -> str:
+    def tag(v: object) -> object:
+        if isinstance(v, dict):
+            return {"dict": {str(k): tag(x) for k, x in v.items()}}
+        if isinstance(v, (list, tuple)):
+            return {"list": [tag(x) for x in v]}
+        return {type(v).__name__: v}
+
+    return json.dumps(tag(value), sort_keys=True, allow_nan=True)

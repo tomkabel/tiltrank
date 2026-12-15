@@ -34,24 +34,48 @@ The host — not the model — owns the steps that matter:
    the eligible revision. Success returns a grant with `one_use: True` and a
    `dedup_id`; an unoffered or missing pick, options never offered, a revised
    revision, cancellation, expiry, or an actor mismatch return
-   `{"grant": None, "denied": ...}`.
+   `{"grant": None, "denied": ...}`. While an earlier effect for the decision
+   is pending reconciliation, `confirm` returns `denied: "pending-reconcile"`
+   whatever the new expiry. `freeze` refuses a `decision_id` that already
+   exists; changes go through `revise`, and a cancelled decision stays
+   cancelled.
 5. **Dispatch.** `dispatch(grant, ...)` re-checks authentication, revision,
-   expiry, operation, target and the argument digest, consumes the grant
-   **one-use**, applies the effect through the mock observer, and verifies the
-   final state with that **independent** observer.
-6. **Receipt.** Only verified effects produce a receipt. A receipt is
+   expiry, operation, target and the argument digest, and denies any grant for
+   a decision whose earlier effect is still pending. The observer must derive
+   the final state the operation authorizes (`expected_state`); an operation it
+   cannot derive one for is denied as `unsupported-operation` before anything
+   runs. The broker then consumes the grant **one-use**, appends a
+   `pending_reconcile` intent event to the store, applies the effect, and
+   observes the final state with the **independent** observer.
+6. **Receipt.** Only verified effects produce a receipt, and "verified" means
+   the observed final state equals the authorized one, compared by a
+   type-sensitive digest (`1`, `1.0` and `True` differ; `None` is a valid
+   authorized state). The receipt is followed by an `effect_done` event that
+   closes the intent. A receipt is
    authenticated with a host-only HMAC; **model narration is never a receipt**
    and never satisfies `verify_record`.
 
-Unknown final state is `pending_reconcile`: the grant is consumed, the verified
-state is `None`, and retries stay denied until `reconcile(decision_id)` observes
-a known final state. No blind retry is authorized.
+An unknown final state, or an observed state that differs from the authorized
+one (another writer, a no-op), is `pending_reconcile`: the grant is consumed,
+no receipt is written, the result carries a `reconcile_key`, and every new
+`confirm` or `dispatch` for that decision is denied until
+`reconcile(reconcile_key)` observes exactly the authorized state. No blind
+retry is authorized. A mismatch that never resolves keeps the decision blocked;
+the host closes it with `cancel`.
+
+Because the intent row is written before the effect runs, this survives a
+restart: `HostBroker(...)` calls `recover()`, which rebuilds the consumed grant
+ids and every intent without an `effect_done` row from authenticated store rows
+only. Decisions are not persisted; after a restart the host re-freezes them and
+`confirm` still denies the pending one.
 
 ### Standing authority
 
 `grant_standing(authority_id, scope, expires_at)` issues explicit, scoped
 authority. `dispatch_standing` enforces the scope's operations and targets, the
-**expiry**, and **one-use** exactly like a confirmed grant. There is no implicit
+**expiry**, **one-use**, intent persistence and authorized-state verification
+exactly like a confirmed grant. A pending standing effect returns
+`reconcile_key = "standing:<token>"` for `reconcile`. There is no implicit
 standing authority: an unmentioned action is outside the grant.
 
 ## Append-only receipt store

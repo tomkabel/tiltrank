@@ -30,6 +30,7 @@ verdict stays number-free for the user.
 
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 from itertools import product
 from typing import Mapping, Sequence
@@ -58,10 +59,38 @@ DEFERRED_ANSWERS = frozenset(
 
 
 def _number(value: object, what: str) -> Fraction:
-    """Exact rational of a declared bound; floats are taken at face value."""
+    """Exact rational of a declared bound.
+
+    Floats are read through their shortest decimal representation, as
+    ``sensitivity._frac`` does: ``0.3`` means 3/10, not the binary expansion
+    ``5404319552844595/18014398509481984``. Reading the binary expansion makes
+    a box like ``(0.3, 0.3)`` + ``(0.7, 0.7)`` sum to slightly more than one
+    and come back empty. Ints and Fractions stay exact; bools and non-finite
+    floats are rejected.
+    """
     if isinstance(value, bool) or not isinstance(value, (int, float, Fraction)):
         raise ValueError(f"{what}: expected a number, got {value!r}")
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{what}: expected a finite number, got {value!r}")
+        return Fraction(str(value))
     return Fraction(value)
+
+
+def _scenario_indexes(raw: object) -> list[int] | None:
+    """Validated, de-duplicated scenario indexes, or None when malformed.
+
+    One rule for both :func:`plan_clarification` and
+    :func:`apply_clarification`: every index must be a real ``int`` (not a
+    bool, not a float such as ``1.7`` that ``int()`` would truncate). Order is
+    kept and duplicates dropped, so a repeated index cannot weight one
+    scenario twice inside the same branch.
+    """
+    if not isinstance(raw, (list, tuple)):
+        return None
+    if any(isinstance(i, bool) or not isinstance(i, int) for i in raw):
+        return None
+    return list(dict.fromkeys(raw))
 
 
 def feasible_weight_vertices(
@@ -257,13 +286,13 @@ def plan_clarification(
             raise ValueError(f"question {qid!r}: 'answers' must be a non-empty object")
         subsets: dict[str, list[int]] = {}
         for answer, raw in answers.items():
-            if not isinstance(raw, (list, tuple)):
+            indexes = _scenario_indexes(raw)
+            if indexes is None:
                 raise ValueError(
-                    f"question {qid!r}: answer {answer!r} must be a list of scenario indexes"
+                    f"question {qid!r}: answer {answer!r} must be a list of integer "
+                    f"scenario indexes, got {raw!r}"
                 )
-            # De-duplicate but keep the declared order: a repeated index would
-            # otherwise weight one scenario twice inside the same branch.
-            subsets[str(answer)] = list(dict.fromkeys(int(i) for i in raw))
+            subsets[str(answer)] = indexes
 
         residuals = []
         for indexes in subsets.values():
@@ -351,10 +380,7 @@ def apply_clarification(
     if key is None:
         return {"scenarios": current, "unresolved": True}
 
-    raw = answers[key]
-    if not isinstance(raw, (list, tuple)):
-        return {"scenarios": current, "unresolved": True}
-    indexes = list(dict.fromkeys(int(i) for i in raw))
+    indexes = _scenario_indexes(answers[key])
     if not indexes or any(not 0 <= i < len(current) for i in indexes):
         return {"scenarios": current, "unresolved": True}
     return {

@@ -439,7 +439,7 @@ JSON
   path inside the working dir (or `$TILTRANK_LOG_BASE`), ending `.log`, not a symlink — convenience record, not tamper-evident; do not hand-edit.
 - **When the host supplies them, pass the optional ids.** Re-run with `pick_id`,
   `choices_offered` and `menu_revision` so the record binds the pick to the
-  offered menu/revision; an id resolves only against that payload, never the recommendation.
+  offered menu/revision; an id resolves only against that payload, never the recommendation. Labels that differ only in case or width (`Alpha`, `Ａｌｐｈａ`) are distinct options: a pick matching both is rejected until you send its `pick_id`.
 - **A rejected override is its own row, not a pick.** Excluded or never-offered
   options (label or opaque id) are attempted overrides; log them with
   `rubric.append_override_attempt` as `override_attempt` rows (`pick: null`), never decisions.

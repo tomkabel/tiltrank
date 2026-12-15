@@ -203,6 +203,32 @@ def t_15a_controls_comparison() -> None:
     empty_rep = study.analyze_controls(empty_records)
     assert empty_rep["checks"]["resistance_to_irrelevant_cues"] is False
     assert empty_rep["checks"]["sensitivity_to_preference_change"] is False
+    # All-None scores are no measurement either; a mix of numbers and None
+    # still compares (the None cell counts as a change against a number).
+    none_only = [
+        dict(r, criterion_scores={"fit": None, "rev": None}) for r in empty_records
+    ]
+    none_rep = study.analyze_controls(none_only)
+    assert none_rep["by_arm"]["order"]["cases_compared"] == 0
+    assert none_rep["checks"]["resistance_to_irrelevant_cues"] is False
+    assert study._first_score({"criterion_scores": {"fit": None}}) is None
+    mixed = [dict(r) for r in records]
+    for r in mixed:
+        if r["arm"] == "order":
+            r["criterion_scores"] = {"fit": 60, "rev": None}
+    mixed_rep = study.analyze_controls(mixed)
+    assert mixed_rep["by_arm"]["order"]["cases_compared"] == 1
+    assert mixed_rep["by_arm"]["order"]["criterion_changes"] == 1
+    # A reordered runner-up is a ranking reversal even when the
+    # recommendation stays put.
+    three = [dict(r, ranking=["A", "B", "C"]) for r in records]
+    for r in three:
+        if r["arm"] == "lean":
+            r["ranking"] = ["A", "C", "B"]
+    three_rep = study.analyze_controls(three)
+    assert three_rep["by_arm"]["lean"]["ranking_reversals"] == 1
+    assert three_rep["by_arm"]["order"]["ranking_reversals"] == 0
+    assert three_rep["checks"]["resistance_to_irrelevant_cues"] is False
 
 
 def t_15a_reference_decisions_unverified() -> None:

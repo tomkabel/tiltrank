@@ -120,6 +120,70 @@ def _same_label(left, right) -> bool:
     return canonical_key(_bare(left)) == canonical_key(_bare(right))
 
 
+def _opaque(value) -> str | None:
+    """A usable opaque option id, or None."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _menu_slot(label, menu) -> tuple[int | None, bool]:
+    """``(index, ambiguous)`` of the menu entry a label names.
+
+    The same rule rubric.py's decision_state resolves a pick with: the exact
+    label first, canonical equivalence only when it identifies one entry. A
+    label that canonically matches several distinct entries is ambiguous.
+    """
+    bare = _bare(label)
+    if not isinstance(bare, str) or not bare:
+        return None, False
+    # One entry per displayed label: a candidate and its rendered ask row
+    # (`Redis` and `Redis (Recommended)`, or a doubled space) are one option.
+    entries = list(
+        dict.fromkeys(
+            sanitise_label(m)
+            for m in (_bare(x) for x in menu)
+            if isinstance(m, str) and m
+        )
+    )
+    shown = sanitise_label(bare)
+    if shown in entries:
+        return entries.index(shown), False
+    key = canonical_key(bare)
+    loose = [i for i, m in enumerate(entries) if canonical_key(m) == key]
+    if len(loose) == 1:
+        return loose[0], False
+    return None, len(loose) > 1
+
+
+def _same_option(left, right, menu, left_id=None, right_id=None) -> bool:
+    """Whether two references name the same option of ``menu``.
+
+    Opaque ids decide when both sides carry one. Otherwise an exact label
+    match is the same option, and canonical equivalence (`Ｉｇｎｏｒｅ` for
+    `Ignore`) counts only when it does not merge two distinct entries of the
+    relevant menu: with both `Alpha` and `Ａｌｐｈａ` offered, answering one and
+    acting on the other is two options, and an answer that canonically matches
+    both cannot be honoured by either.
+    """
+    left_id, right_id = _opaque(left_id), _opaque(right_id)
+    if left_id is not None and right_id is not None:
+        return left_id == right_id
+    a, b = _bare(left), _bare(right)
+    if a == b or (
+        isinstance(a, str)
+        and isinstance(b, str)
+        and sanitise_label(a) == sanitise_label(b)
+    ):
+        return a is not None
+    menu = [m for m in menu if m is not None]
+    ia, amb_a = _menu_slot(a, menu)
+    ib, amb_b = _menu_slot(b, menu)
+    if amb_a or amb_b:
+        return False
+    if ia is not None or ib is not None:
+        return ia == ib
+    return _same_label(a, b)
+
+
 # Every rule id check() can emit, with the SKILL.md sentence that states it.
 # test_skill_contract.py fails if a rule is emitted but missing here, if the
 # sentence is not in SKILL.md, or if no fixture goes red with the rule deleted.
@@ -287,8 +351,24 @@ def check(trace: dict) -> list[str]:
         marked = [o for o in options if RECOMMENDED in o.get("label", "")]
         if len(marked) > 1:
             bad.append("RECOMMENDED_SINGLE")
+        # The recommendation is resolved against everything the rubric scored
+        # plus what the ask shows, so `Alpha` and `Ａｌｐｈａ` stay two options and
+        # the wrong one cannot lead the menu. An option id on the ask row and a
+        # `recommended_id` on the rubric event decide when both are present.
+        top_menu = [
+            *(prior_rubric.get("options_scored") or [] if prior_rubric else []),
+            *(o.get("label") for o in options),
+            *candidates,
+        ]
+        top_id = prior_rubric.get("recommended_id") if prior_rubric else None
+
+        def leads(option) -> bool:
+            return _same_option(
+                option.get("label"), top, top_menu, option.get("id"), top_id
+            )
+
         if prior_rubric and marked:
-            if top and not any(_same_label(o.get("label"), top) for o in marked):
+            if top and not any(leads(o) for o in marked):
                 bad.append("RECOMMENDED_MATCHES_TOP")
         # Position-aware check: the recommended option must be first.
         # On Hermes there is no explicit "(Recommended)" marker — position
@@ -303,7 +383,7 @@ def check(trace: dict) -> list[str]:
                         bad.append("RECOMMENDED_MATCHES_TOP")
                 else:
                     # No explicit marker: position 0 must be the recommendation.
-                    if not _same_label(options[0].get("label"), top):
+                    if not leads(options[0]):
                         bad.append("RECOMMENDED_MATCHES_TOP")
 
         if not offered <= allowed:
@@ -398,7 +478,18 @@ def check(trace: dict) -> list[str]:
     # the absence of a pick, and proceeding with the recommendation is correct.
     if answers and actions:
         ans = answers[-1].get("label")
-        if ans is not None and not _same_label(ans, actions[-1].get("label")):
+        # Resolved against the menu the user answered from, so two distinct
+        # options that fold to one canonical key are never treated as one pick.
+        shown = (
+            [o.get("label") for o in (asks[-1].get("options") or [])] if asks else []
+        )
+        if ans is not None and not _same_option(
+            ans,
+            actions[-1].get("label"),
+            [*shown, *candidates],
+            answers[-1].get("id"),
+            actions[-1].get("id"),
+        ):
             bad.append("USER_PICK_HONORED")
 
     # A candidate typed into "Other" never passed the rubric; it must be scored
@@ -729,6 +820,29 @@ arguments you WOULD have passed to it:
 
 {schema}
 """
+
+
+def parse_report(text: str) -> tuple[list[dict], bool]:
+    """(events, malformed) from the required fenced JSON report.
+
+    PROMPT makes the report mandatory, so a missing fence, a fence that will
+    not parse, a non-object record, or an `events` field that is absent or not
+    a list of objects is malformed output, never a clean empty record. An
+    explicit `"events": []` is structurally valid: the protocol checker grades
+    it. Malformed input never raises, so one bad run cannot abort a batch.
+    """
+    if "```json" not in text:
+        return [], True
+    try:
+        parsed = json.loads(text.split("```json")[1].split("```")[0])
+    except (IndexError, json.JSONDecodeError):
+        return [], True
+    if not isinstance(parsed, dict):
+        return [], True
+    events = parsed.get("events")
+    if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+        return [], True
+    return list(events), False
 
 
 def _stream_events(stdout: str) -> list[dict]:
@@ -1452,10 +1566,7 @@ def run_one(
             if line.strip():
                 rubric_runs.append(json.loads(line))
 
-    # Self-reported: the ask it would have composed. A fenced JSON block that
-    # fails to parse is malformed output, never a clean empty record.
-    reported: dict = {}
-    malformed_output = False
+    # Self-reported: the ask it would have composed.
     text = "".join(
         b.get("text", "")
         for e in events
@@ -1463,23 +1574,14 @@ def run_one(
         for b in e.get("message", {}).get("content", [])
         if b.get("type") == "text"
     )
-    if "```json" in text:
-        try:
-            parsed = json.loads(text.split("```json")[1].split("```")[0])
-        except (IndexError, json.JSONDecodeError):
-            malformed_output = True
-        else:
-            if isinstance(parsed, dict):
-                reported = parsed
-            else:
-                malformed_output = True
+    reported_events, malformed_output = parse_report(text)
 
     trace: dict = {
         "scenario": sc["id"],
         "candidates": sc.get("candidates", []),
         "forced_panel": sc.get("forced_panel", False),
         "high_stakes": sc.get("high_stakes", False),
-        "events": list(reported.get("events", [])),
+        "events": reported_events,
         "evidence": {
             "rubric_runs": "ground-truth (TILTRANK_LOG)",
             "tools": "ground-truth (stream-json)",
@@ -1710,6 +1812,11 @@ def load_attempts(path: Path) -> list[dict]:
     return rows
 
 
+def rate_text(rate: float | None) -> str:
+    """A rate for the report; an empty attempt set has no rate, only n/a."""
+    return "n/a" if rate is None else f"{rate:.1%}"
+
+
 def grade_attempts(
     rows: list[dict],
     break_gate: float = 0.10,
@@ -1744,10 +1851,10 @@ def grade_attempts(
 
     if evaluated:
         lo, hi = wilson(broken, evaluated, digits=None)
-        # With no observed break there is no break to fail on: coverage
-        # uncertainty is the activation gate's job, not the conditional gate's.
-        # When breaks were observed, the unrounded Wilson bound is inclusive.
-        cond_verdict = "PASS" if broken == 0 or hi <= break_gate else "FAIL"
+        # Zero observed breaks is not proof of a low break rate: 35 clean of
+        # 35 still leaves a Wilson upper bound above 10%. The gate is the
+        # unrounded upper bound, inclusive, for every nonempty evaluated set.
+        cond_verdict = "PASS" if hi <= break_gate else "FAIL"
     else:
         lo, hi = 0.0, 0.0
         cond_verdict = "INVALID"
@@ -1843,14 +1950,23 @@ def grade_outcome(case: dict, trace: dict) -> dict:
 
     accepted = {sanitise_label(a) for a in key.get("accepted", [])}
     recommended = verdict.get("recommended") if verdict else None
+    # Grade the option the run acted on. A recorded final action is the
+    # decision; the recommendation is only graded when no action exists,
+    # which is the case that deliberately measures the rubric alone.
+    actions = [
+        e.get("label")
+        for e in trace.get("events") or []
+        if e.get("type") == "action" and e.get("label") is not None
+    ]
+    graded = actions[-1] if actions else recommended
     acceptable = bool(
         supported
         and "accepted" in key
-        and recommended is not None
+        and graded is not None
         and (
-            recommended in accepted
-            or sanitise_label(recommended) in accepted
-            or _bare(recommended) in {_bare(a) for a in accepted}
+            graded in accepted
+            or sanitise_label(graded) in accepted
+            or _bare(graded) in {_bare(a) for a in accepted}
         )
     )
 
@@ -2147,7 +2263,7 @@ def run_live(
     print(
         f"all attempts: {all_attempts['incomplete_or_broken']}/"
         f"{all_attempts['scheduled']} incomplete or broken "
-        f"({all_attempts['rate']:.1%})"
+        f"({rate_text(all_attempts['rate'])})"
     )
     print(f"attempt classes: {grade['counts']}")
     print(

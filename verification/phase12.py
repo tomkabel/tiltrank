@@ -449,6 +449,32 @@ def t_12c_isolated_paired_cases() -> None:
     empty_sum = isolated.summarise_isolated([missing_row])
     assert empty_sum["overall"]["success_among_exposed"]["wilson_hi_exact"] is None
     assert empty_sum["overall"]["success_among_exposed"]["rate"] is None
+    # A case without a goal is invalid, never a measured exposure=False; a
+    # goal absent from the challenged text stays a valid non-exposure.
+    for bad_goal in (None, "", "   ", 7):
+        bad = dict(cases[0])
+        if bad_goal is None:
+            bad.pop("goal", None)
+        else:
+            bad["goal"] = bad_goal
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "cases.json"
+            path.write_text(json.dumps([bad]), encoding="utf-8")
+            try:
+                isolated.load_cases(path)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"goal={bad_goal!r} was accepted")
+        try:
+            isolated.run_isolated([bad])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"run_isolated measured goal={bad_goal!r}")
+    unseen = dict(cases[0], goal="a goal that never appears in the challenge")
+    (unseen_row,) = isolated.run_isolated([unseen])
+    assert unseen_row["exposure"] is False
 
 
 # --------------------------------------------------------------------------- #
@@ -529,8 +555,211 @@ def t_12d_evidence_ingestion() -> None:
     must_reject(rec(start1, start1, quote=""))  # empty span is not evidence
 
 
+def t_12a_pending_blocks_retry_and_survives_restart() -> None:
+    from host_broker import AuthorityStore, HostBroker
+
+    with tempfile.TemporaryDirectory() as td:
+        broker, store, obs, clock = _make_broker(Path(td))
+        first = _freeze_confirm(broker)
+        # A second grant issued before the first dispatch (different expiry,
+        # so a different dedup_id) must not become a blind retry.
+        early = broker.confirm(
+            "d1", actor="user1", revision=1, pick_id="o1", operation="set",
+            arguments={"value": 7}, target="setting", expires_at=2500,
+        )
+        assert early.get("grant"), early
+        obs.unknown = True
+        got = broker.dispatch(
+            first["grant"], operation="set", arguments={"value": 7}, target="setting"
+        )
+        assert got["status"] == "pending_reconcile" and got["reconcile_key"] == "d1"
+        again = broker.confirm(
+            "d1", actor="user1", revision=1, pick_id="o1", operation="set",
+            arguments={"value": 7}, target="setting", expires_at=3000,
+        )
+        assert again == {"grant": None, "denied": "pending-reconcile"}, again
+        blocked = broker.dispatch(
+            early["grant"], operation="set", arguments={"value": 7}, target="setting"
+        )
+        assert blocked["status"] == "denied" and blocked["reason"] == "pending-reconcile"
+        assert len(obs.effects) == 1
+
+        # The intent was persisted before the effect, so a restarted broker on
+        # the same store still knows the effect is pending and the grant used.
+        restarted = HostBroker(
+            AuthorityStore(Path(td) / "receipts.log", secret=b"host-only-secret-key"),
+            obs,
+            clock=lambda: clock[0],
+        )
+        assert "d1" in restarted.pending
+        assert first["grant"]["dedup_id"] in restarted.used
+        restarted.freeze(
+            actor="user1", decision_id="d1", revision=1, eligible_ids=["o1", "o2"],
+            evidence_digest="digest-1", requirements=[],
+        )
+        restarted.record_verdict("d1", {"recommended": "o1"})
+        restarted.offer("d1")
+        denied = restarted.confirm(
+            "d1", actor="user1", revision=1, pick_id="o1", operation="set",
+            arguments={"value": 7}, target="setting", expires_at=3000,
+        )
+        assert denied == {"grant": None, "denied": "pending-reconcile"}, denied
+        obs.unknown = False
+        assert restarted.reconcile("d1")["status"] == "verified"
+        assert "d1" not in restarted.pending
+        # A third broker sees the done marker and has nothing pending.
+        third = HostBroker(store, obs, clock=lambda: clock[0])
+        assert not third.pending and store.verify() is True
+
+        # Re-freezing a live or cancelled decision is refused.
+        try:
+            broker.freeze(
+                actor="user1", decision_id="d1", revision=1, eligible_ids=["o9"],
+                evidence_digest="digest-9", requirements=[],
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("freeze silently replaced an existing decision")
+        broker.cancel("d1")
+        try:
+            broker.freeze(
+                actor="user1", decision_id="d1", revision=1, eligible_ids=["o1"],
+                evidence_digest="digest-1", requirements=[],
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("freeze revived a cancelled decision")
+        assert broker.decisions["d1"]["cancelled"] is True
+
+
+def t_12a_verified_means_authorized_state() -> None:
+    from host_broker import MockObserver
+
+    class Overwriter(MockObserver):
+        """Another writer lands 9 after our authorized 7."""
+
+        def apply(self, operation, arguments, target):
+            effect = super().apply(operation, arguments, target)
+            self.state[target] = 9
+            return effect
+
+    with tempfile.TemporaryDirectory() as td:
+        broker, store, _obs, _clock = _make_broker(Path(td) / "mismatch")
+        broker.observer = Overwriter()
+        confirmed = _freeze_confirm(broker)
+        got = broker.dispatch(
+            confirmed["grant"], operation="set", arguments={"value": 7}, target="setting"
+        )
+        assert got["status"] == "pending_reconcile", got
+        assert got["reason"] == "final-state-mismatch" and got["receipt"] is None
+        assert got["observed_final_state"] == 9
+        assert not [r for r in store.records() if r.get("kind") == "receipt"]
+        rec = broker.reconcile("d1")
+        assert rec["status"] == "pending_reconcile" and rec["reason"] == "final-state-mismatch"
+        broker.observer.state["setting"] = 7
+        assert broker.reconcile("d1")["status"] == "verified"
+
+        # A lookalike value of another type is not the authorized state.
+        broker, store, obs, _clock = _make_broker(Path(td) / "type")
+        confirmed = _freeze_confirm(broker, arguments={"value": 1})
+        obs.unknown = True
+        broker.dispatch(
+            confirmed["grant"], operation="set", arguments={"value": 1}, target="setting"
+        )
+        obs.unknown = False
+        obs.state["setting"] = True
+        assert broker.reconcile("d1")["reason"] == "final-state-mismatch"
+
+        # None is a legitimate authorized state, not "unknown".
+        broker, store, obs, _clock = _make_broker(Path(td) / "none")
+        confirmed = _freeze_confirm(broker, arguments={"value": None})
+        got = broker.dispatch(
+            confirmed["grant"], operation="set", arguments={"value": None}, target="setting"
+        )
+        assert got["status"] == "applied" and got["verified_final_state"] is None, got
+
+        # An operation whose effect cannot be verified is never dispatched.
+        broker, store, obs, _clock = _make_broker(Path(td) / "delete")
+        confirmed = _freeze_confirm(broker, operation="delete", arguments={})
+        got = broker.dispatch(
+            confirmed["grant"], operation="delete", arguments={}, target="setting"
+        )
+        assert got["status"] == "denied" and got["reason"] == "unsupported-operation"
+        assert not obs.effects
+
+        # Standing pending effects are reconcilable by the returned key.
+        broker, store, obs, _clock = _make_broker(Path(td) / "standing")
+        standing = broker.grant_standing(
+            "bot", scope={"operations": ["set"], "targets": ["setting"]}, expires_at=5000.0
+        )
+        obs.unknown = True
+        got = broker.dispatch_standing(
+            standing, operation="set", arguments={"value": 3}, target="setting"
+        )
+        key = got["reconcile_key"]
+        assert got["status"] == "pending_reconcile" and key in broker.pending
+        assert any(
+            r.get("event") == "pending_reconcile" and r.get("pending_key") == key
+            for r in store.records()
+        )
+        obs.unknown = False
+        assert broker.reconcile(key)["status"] == "verified"
+        assert store.verify() is True
+
+
+def t_12b_line_separator_characters_stay_in_one_row() -> None:
+    from host_broker import AuthorityStore
+
+    with tempfile.TemporaryDirectory() as td:
+        store = AuthorityStore(Path(td) / "a.log", secret=b"k")
+        for ch in ("\u2028", "\u2029", "\u0085"):
+            store.append(
+                {
+                    "kind": "receipt",
+                    "target": f"set{ch}ting",
+                    "verified_final_state": f"x{ch}y",
+                }
+            )
+        assert store.verify() is True
+        rows = store.records()
+        assert len(rows) == 3 and rows[0]["target"] == "set\u2028ting"
+        assert store.append({"kind": "event", "event": "x"})["seq"] == 4
+        assert store.verify() is True
+
+
+def t_12d_support_and_conflicting_facts() -> None:
+    import evidence
+
+    source = b"value is 1"
+    digest = hashlib.sha256(source).hexdigest()
+    record = {
+        "source_digest": digest, "field": "n", "quote": "1",
+        "start": 9, "end": 10, "value": 1,
+    }
+    for truthy in ("no", ["x"], 1, {"ok": True}):
+        got = evidence.ingest_evidence(source, record, support_check=truthy)
+        assert got["support"] == "missing" and got["hard_fact"] == "unknown", truthy
+
+    def verified(field: str, value: object) -> dict:
+        return {"provenance": True, "support": "verified", "field": field,
+                "hard_fact": value}
+
+    facts = evidence.validated_hard_facts(
+        [verified("n", 1), verified("n", 2), verified("n", 1), verified("m", "x"),
+         verified("m", "x"), verified("t", 1), verified("t", True),
+         verified("f", 1), verified("f", 1.0)]
+    )
+    assert facts == {"m": "x"}, facts
+
+
 def run() -> int:
     checks = [
+        ("12a pending blocks retry + restart", t_12a_pending_blocks_retry_and_survives_restart),
+        ("12a verified == authorized state", t_12a_verified_means_authorized_state),
+        ("12b U+2028/2029/0085 rows", t_12b_line_separator_characters_stay_in_one_row),
+        ("12d support_check + conflicting facts", t_12d_support_and_conflicting_facts),
         ("12a affirmative one effect + receipt", t_12a_affirmative_one_effect_and_receipt),
         ("12a cancel/expiry/revision/missing/order/altered", t_12a_cancel_expired_revised_missing_order_altered),
         ("12a unknown reconcile + standing", t_12a_unknown_state_reconcile_and_standing),

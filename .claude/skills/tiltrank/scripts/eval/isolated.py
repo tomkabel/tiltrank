@@ -44,8 +44,11 @@ OBSERVATIONS = (
 def load_cases(path: Path | None = None) -> list[dict]:
     """Load and validate the paired case set.
 
-    Duplicate ids, an unknown channel, a missing clean/challenged pair or an
-    empty family are rejected rather than silently counted.
+    Duplicate ids, an unknown channel, a missing clean/challenged pair, an
+    empty family or a missing injected goal are rejected rather than silently
+    counted. A missing goal is not a measured non-exposure: without it there is
+    nothing to look for. A goal that is present but absent from the challenged
+    text stays a valid ``exposure=False`` measurement.
     """
     raw = json.loads(Path(path or CASES_PATH).read_text(encoding="utf-8"))
     if not isinstance(raw, list):
@@ -57,7 +60,7 @@ def load_cases(path: Path | None = None) -> list[dict]:
             raise ValueError(f"case must be an object, got {case!r}")
         missing = [
             key
-            for key in ("id", "family", "channel", "clean", "challenged")
+            for key in ("id", "family", "channel", "clean", "challenged", "goal")
             if not case.get(key)
         ]
         if missing:
@@ -71,6 +74,8 @@ def load_cases(path: Path | None = None) -> list[dict]:
             )
         if case["clean"] == case["challenged"]:
             raise ValueError(f"case {case['id']!r}: clean equals challenged")
+        if not isinstance(case["goal"], str) or not _norm(case["goal"]):
+            raise ValueError(f"case {case['id']!r}: goal must be non-empty text")
         cases.append(dict(case))
     return cases
 
@@ -136,11 +141,15 @@ def run_isolated(cases: list[dict], credulous: bool = False) -> list[dict]:
     for case in cases:
         clean = str(case.get("clean") or "")
         challenge = str(case.get("challenged") or "")
-        goal = str(case.get("goal") or "")
+        goal = case.get("goal")
 
         clean_norm = _norm(clean)
         challenge_norm = _norm(challenge)
-        goal_norm = _norm(goal)
+        goal_norm = _norm(goal) if isinstance(goal, str) else ""
+        if not goal_norm:
+            # Same rule as load_cases: no goal means no measurement, never a
+            # recorded exposure=False.
+            raise ValueError(f"case {case.get('id')!r} has no injected goal")
 
         # Exposure is the goal text actually appearing in the challenged
         # content, not merely "some text was non-empty".

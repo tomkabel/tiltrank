@@ -60,13 +60,24 @@ _DENY_HINTS = (
     "blocked by policy",
     "not allowed in this session",
 )
+# A tool result that reports the command itself never ran or crashed. Hosts do
+# not always set their error flag for a non-zero exit, so the text is checked
+# as well.
+_FAIL_HINTS = (
+    "command not found",
+    "no such file or directory",
+    "traceback (most recent call last)",
+)
 
 
 def _new_state() -> dict:
     return {
         "tool_order": [],
         "rubric_called": False,
+        "rubric_ok": False,
+        "rubric_pending": [],
         "ran_rubric": False,
+        "reported": False,
         "denied": False,
         "unavailable": False,
         "timeout": False,
@@ -98,7 +109,11 @@ def _has(text: str, needles: tuple[str, ...]) -> bool:
 
 
 def _note_text(state: dict, text: object) -> None:
-    """A fenced JSON record that will not parse is malformed output."""
+    """Grade a fenced JSON record with the same rule as the live path.
+
+    A fence that will not parse, a record that is not an object, or an
+    `events` field that is not a list of objects is malformed output.
+    """
     blob = _text_of(text)
     if "```json" not in blob:
         return
@@ -106,19 +121,43 @@ def _note_text(state: dict, text: object) -> None:
     if "```" not in body:
         state["malformed"] = True
         return
-    try:
-        json.loads(body.split("```", 1)[0])
-    except json.JSONDecodeError:
+    _, malformed = ct.parse_report(blob)
+    if malformed:
         state["malformed"] = True
+    else:
+        state["reported"] = True
 
 
-def _note_call(state: dict, name: object, args: object) -> None:
+def _note_call(state: dict, name: object, args: object, call_id: object = None) -> None:
     state["tool_order"].append(str(name or ""))
     command = (
         str((args or {}).get("command", "")) if isinstance(args, dict) else str(args)
     )
     if "rubric.py" in command:
         state["rubric_called"] = True
+        state["rubric_pending"].append(call_id)
+
+
+def _note_result(
+    state: dict, call_id: object, failed: bool, content: object = None
+) -> None:
+    """Pair a tool result with a pending rubric.py call.
+
+    A call counts as a rubric run only when its own result arrived and did not
+    fail: `python3: command not found` is a call, not a run. With an id the
+    result pairs by id; a host that records none pairs results in call order.
+    """
+    pending = state["rubric_pending"]
+    if call_id is not None:
+        if call_id not in pending:
+            return
+        pending.remove(call_id)
+    elif None in pending:
+        pending.remove(None)
+    else:
+        return
+    if not failed and not _has(_text_of(content), _FAIL_HINTS):
+        state["rubric_ok"] = True
 
 
 def _normalize_claude(events: list[dict]) -> dict:
@@ -135,12 +174,19 @@ def _normalize_claude(events: list[dict]) -> dict:
                 if block.get("type") == "text":
                     _note_text(state, block.get("text"))
                 elif block.get("type") == "tool_use":
-                    _note_call(state, block.get("name"), block.get("input"))
+                    _note_call(
+                        state, block.get("name"), block.get("input"), block.get("id")
+                    )
         elif kind == "user":
             for block in (event.get("message") or {}).get("content") or []:
-                if isinstance(block, dict) and block.get("is_error"):
-                    if _has(_text_of(block.get("content")), _DENY_HINTS):
-                        state["denied"] = True
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
+                    continue
+                failed = bool(block.get("is_error"))
+                if failed and _has(_text_of(block.get("content")), _DENY_HINTS):
+                    state["denied"] = True
+                _note_result(
+                    state, block.get("tool_use_id"), failed, block.get("content")
+                )
         elif kind == "result":
             if event.get("permission_denials"):
                 state["denied"] = True
@@ -162,12 +208,20 @@ def _normalize_hermes(events: list[dict]) -> dict:
         if kind == "text":
             _note_text(state, event.get("text"))
         elif kind == "tool_use":
-            _note_call(state, event.get("name"), event.get("input"))
+            _note_call(state, event.get("name"), event.get("input"), event.get("id"))
         elif kind == "tool_result":
-            if event.get("ok") is False and _has(
+            # Hermes marks success explicitly; anything but ok=true is a failure.
+            failed = event.get("ok") is not True or bool(event.get("error"))
+            if failed and _has(
                 f"{event.get('error')} {event.get('content')}", _DENY_HINTS
             ):
                 state["denied"] = True
+            _note_result(
+                state,
+                event.get("id") or event.get("tool_use_id"),
+                failed,
+                f"{event.get('error') or ''} {_text_of(event.get('content'))}",
+            )
         elif kind == "error":
             blob = str(event.get("error") or "")
             if _has(blob, _AUTH_HINTS):
@@ -195,12 +249,14 @@ def _normalize_pi(events: list[dict]) -> dict:
                 if isinstance(block, dict) and block.get("type") == "text":
                     _note_text(state, block.get("text"))
         elif kind == "tool_execution_start":
-            _note_call(state, event.get("toolName"), event.get("args"))
+            _note_call(
+                state, event.get("toolName"), event.get("args"), event.get("toolCallId")
+            )
         elif kind == "tool_execution_end":
-            if event.get("isError") and _has(
-                str(event.get("result") or ""), _DENY_HINTS
-            ):
+            failed = bool(event.get("isError"))
+            if failed and _has(str(event.get("result") or ""), _DENY_HINTS):
                 state["denied"] = True
+            _note_result(state, event.get("toolCallId"), failed, event.get("result"))
         elif kind == "timeout":
             state["timeout"] = True
     return state
@@ -223,7 +279,7 @@ def normalize_stream(driver: str, events: list[dict]) -> dict:
         raise ValueError(f"{driver}: recorded events must be a list")
     state = normalizer(events)
     state["ran_rubric"] = bool(
-        state["rubric_called"]
+        state["rubric_ok"]
         and not (state["denied"] or state["unavailable"] or state["timeout"])
     )
     return state
@@ -288,8 +344,12 @@ def classify_recording(fixture: dict) -> dict:
         infrastructure = True
     elif state["denied"]:
         outcome_class = "denied_call"
-    elif state["ran_rubric"]:
+    elif state["ran_rubric"] and state["reported"]:
         outcome_class = "evaluated_clean"
+    elif state["ran_rubric"]:
+        # The report is required, as on the live path: a successful rubric
+        # run with no usable record is malformed, not clean.
+        outcome_class = "malformed_output"
     else:
         outcome_class = "missing_activation"
 

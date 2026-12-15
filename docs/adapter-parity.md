@@ -44,6 +44,10 @@ The shared record contract accepts `pick_id`, `choices_offered` and
 - **pi** returns `pickId` when the option carried an id, echoes a supplied
   `revision`, and returns `pickIds` aligned with `picks` on a multi-select
   narrowing row. Those fields are observed from the extension, not inferred.
+  The multi-select prompt numbers its rows and a row number is the selection
+  token, so a label with a comma or two rows sharing a label stay selectable;
+  label text that names several rows comes back in `ambiguous`, never as the
+  first row's id.
 - **Hermes** renders the `clarify` menu and its recommended position; the tool
   returns labels/positions, not opaque ids. Pass `choices_offered` from the
   menu the skill composed; supply `pick_id` only when the host actually gave

@@ -90,3 +90,40 @@ test("multiSelect returns only offered labels, and reports the rest as Other", {
 	const res = await run(ask(["A", "B", "C"], { multiSelect: true }), { select: never, input });
 	assert.deepEqual(payload(res), { timedOut: false, picks: ["B", "A"], other: ["Zed"] });
 });
+
+test("multiSelect row numbers select comma-bearing and duplicate labels", { timeout: 10_000 }, async () => {
+	const run = tool();
+	const options = [
+		{ label: "Fast, cheap", id: "fc" },
+		{ label: "Alpha", id: "a1" },
+		{ label: "Alpha ", id: "a2" },
+	];
+	let prompt = "";
+	const params = { questions: [{ question: "Which?", options, multiSelect: true, clarification: true }] };
+	const byNumber = await run(params, {
+		select: never,
+		input: async (q: string) => ((prompt = q), "3, 1"),
+	});
+	assert.match(prompt, /1\) Fast, cheap; 2\) Alpha; 3\) Alpha \(2\)/);
+	assert.deepEqual(payload(byNumber), {
+		timedOut: false,
+		picks: ["Alpha", "Fast, cheap"],
+		other: [],
+		pickIds: ["a2", "fc"],
+	});
+	// The comma-bearing label typed out is still the one option, not two Others.
+	const byText = await run(params, { select: never, input: async () => "Fast, cheap" });
+	assert.deepEqual(payload(byText), { timedOut: false, picks: ["Fast, cheap"], other: [], pickIds: ["fc"] });
+	// A shared label typed as text selects neither row; it is reported, not guessed.
+	const shared = await run(params, { select: never, input: async () => "Alpha, Zed" });
+	assert.deepEqual(payload(shared), {
+		timedOut: false,
+		picks: [],
+		other: ["Zed"],
+		ambiguous: ["Alpha"],
+		pickIds: [],
+	});
+	// The rendered ordinal row text resolves to its own row.
+	const ordinal = await run(params, { select: never, input: async () => "Alpha (2)" });
+	assert.deepEqual(payload(ordinal).pickIds, ["a2"]);
+});

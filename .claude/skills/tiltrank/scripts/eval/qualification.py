@@ -42,6 +42,7 @@ requires.
 
 from __future__ import annotations
 
+import functools
 import math
 import random
 from collections.abc import Callable, Sequence
@@ -117,13 +118,37 @@ def two_prop_sample_size(
     return math.ceil((numerator / abs(p1 - p2)) ** 2)
 
 
+@functools.lru_cache(maxsize=64)
+def _log_comb_row(n: int, k: int) -> tuple[float, ...]:
+    """log C(n, i) for i = 0..k, exact integers logged once per (n, k).
+
+    The bisection calls the CDF hundreds of times with the same (n, k), so the
+    coefficients are computed once. ``math.log`` of an int is exact to float
+    precision at any size, unlike lgamma differences.
+    """
+    return tuple(math.log(math.comb(n, i)) for i in range(k + 1))
+
+
 def _binomial_cdf(k: int, n: int, p: float) -> float:
-    """P(X <= k) for X ~ Bin(n, p), exact in float via math.comb."""
+    """P(X <= k) for X ~ Bin(n, p), summed in log space.
+
+    ``math.comb(n, i)`` passes the float range near n = 1030, so multiplying it
+    by a float overflows long before the probability itself is extreme. Each
+    term is ``exp(log C(n, i) + i log p + (n - i) log(1 - p))`` scaled by the
+    largest term before summing (log-sum-exp), which stays finite for any n.
+    """
     if k < 0:
         return 0.0
     if k >= n:
         return 1.0
-    return math.fsum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(k + 1))
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 0.0
+    log_p, log_q = math.log(p), math.log1p(-p)
+    logs = [c + i * log_p + (n - i) * log_q for i, c in enumerate(_log_comb_row(n, k))]
+    top = max(logs)
+    return min(1.0, math.exp(top) * math.fsum(math.exp(x - top) for x in logs))
 
 
 def _binomial_quantile(k: int, n: int, target: float) -> float:
@@ -501,8 +526,12 @@ def paired_mcnemar_sample_size(
     z_power = normal.inv_cdf(power)
     pd = p10 + p01
     variance_gap = pd - (p10 - p01) ** 2
-    if variance_gap <= 0:
-        raise ValueError("discordant rates admit no finite sample size")
+    if math.isclose(variance_gap, 0.0, abs_tol=1e-12):
+        # Every pair is discordant in one direction (p10 = 1 or p01 = 1), so
+        # the alternative has no variance and power is 1 at any N. The normal
+        # approximation then understates N; the exact McNemar test needs the
+        # smallest N whose one-sided-run p-value 2 * 0.5**N reaches alpha.
+        return math.ceil(math.log2(2 / alpha))
     numerator = z_alpha * math.sqrt(pd) + z_power * math.sqrt(variance_gap)
     return math.ceil((numerator / (p10 - p01)) ** 2)
 

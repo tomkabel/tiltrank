@@ -160,6 +160,16 @@ def t_14a_all_challengers_ties_reversals_and_invariance() -> None:
     xrep = sensitivity.fixed_score_sensitivity(excluded)
     assert rubric.option_id(excluded[-1]) not in xrep["eligible"]
     assert rubric.option_id(excluded[-1]) in xrep["excluded"]
+    # Without explicit weights the criteria are the full default key set, not
+    # the first choice's keys: the first choice omits a criterion the second
+    # scores, so the pair must be unknown and that criterion still reported.
+    partial = [
+        _choice("P", {"fit_to_constraints": 90}),
+        _choice("Q", {"fit_to_constraints": 60, "reversibility": 90}),
+    ]
+    prep = sensitivity.fixed_score_sensitivity(partial)
+    assert prep["pairs"] and all(p["status"] == "unknown" for p in prep["pairs"]), prep
+    assert {p["criterion"] for p in prep["pairs"]} == set(rubric.DEFAULT_WEIGHTS), prep
 
 
 def t_14a_substitution_fixtures_and_collapse() -> None:
@@ -356,6 +366,36 @@ def t_14b_vertices_regret_and_clarification() -> None:
     assert deferred["scenarios"] == scenarios3 and deferred["unresolved"] is True
     applied = preferences.apply_clarification(questions[1], "winA", scenarios3)
     assert applied["scenarios"] == [scenarios3[0]] and applied["unresolved"] is False
+
+    # Float bounds are read as written decimals: a fixed (0.3, 0.3)+(0.7, 0.7)
+    # box sums to exactly one, so its single vertex survives; the binary
+    # expansion of 0.3 + 0.7 would exceed one and return [].
+    fixed = preferences.feasible_weight_vertices({"a": (0.3, 0.3), "b": (0.7, 0.7)})
+    assert fixed == [{"a": F(3, 10), "b": F(7, 10)}], fixed
+    fixed2 = preferences.feasible_weight_vertices({"a": (0.2, 0.2), "b": (0.8, 0.8)})
+    assert fixed2 == [{"a": F(1, 5), "b": F(4, 5)}], fixed2
+    exact = {(v["fit"], v["rev"]) for v in verts}
+    assert exact == {(F(1, 5), F(4, 5)), (F(4, 5), F(1, 5))}, exact
+    for bad in (True, float("nan"), "0.3"):
+        try:
+            preferences.feasible_weight_vertices({"a": (bad, 1), "b": (0, 1)})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"bound {bad!r} accepted")
+
+    # Scenario indexes must be real ints: 1.7 is not truncated to 1, True is
+    # not coerced to 1. The planner rejects them; the applier stays unresolved.
+    for bad_index in (1.7, True):
+        bad_q = {"id": "bad", "answers": {"x": [bad_index], "y": [0]}}
+        try:
+            preferences.plan_clarification(["A", "B"], scenarios3, [bad_q])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"plan accepted index {bad_index!r}")
+        got = preferences.apply_clarification(bad_q, "x", scenarios3)
+        assert got == {"scenarios": scenarios3, "unresolved": True}, got
 
 
 # --------------------------------------------------------------------------- #

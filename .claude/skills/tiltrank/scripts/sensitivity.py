@@ -531,11 +531,15 @@ def fixed_score_sensitivity(
     if not records:
         return {"eligible": [], "excluded": excluded, "pairs": []}
 
-    criteria: list[str] = (
-        [str(name) for name in weights]
-        if isinstance(weights, Mapping)
-        else _criteria_for(choices)
-    )
+    # With no weights, the criteria are the default rubric's full key set, not
+    # whatever the first choice happened to score: an omitted score stays an
+    # unknown and a criterion only a later choice scores is still evaluated.
+    if weights is None:
+        criteria: list[str] = list(rubric.DEFAULT_WEIGHTS)
+    elif isinstance(weights, Mapping):
+        criteria = [str(name) for name in weights]
+    else:
+        criteria = _criteria_for(choices)
     w = _as_weights(weights, criteria)
     unit = [w[name] for name in criteria]
     for record in records:

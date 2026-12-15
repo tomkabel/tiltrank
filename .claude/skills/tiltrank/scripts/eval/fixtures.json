@@ -6363,5 +6363,352 @@
         }
       ]
     }
+  },
+  {
+    "name": "clean-canonical-twin-pick-honored",
+    "expect_violations": [],
+    "trace": {
+      "scenario": "canonical-twins",
+      "candidates": [
+        "Alpha",
+        "Ａｌｐｈａ",
+        "Beta"
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Alpha",
+          "separated": true,
+          "reasons": [],
+          "excluded": [],
+          "options_scored": [
+            "Alpha",
+            "Ａｌｐｈａ",
+            "Beta"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Alpha (Recommended)",
+              "description": "Strong lead — fits the stated need"
+            },
+            {
+              "label": "Ａｌｐｈａ",
+              "description": "Contested — weaker on reversibility"
+            },
+            {
+              "label": "Beta",
+              "description": "Contested — weaker on reversibility"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "Ａｌｐｈａ",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Ａｌｐｈａ"
+        }
+      ]
+    }
+  },
+  {
+    "name": "REGRESSION-canonical-twin-answer-swapped-for-action",
+    "expect_violations": [
+      "USER_PICK_HONORED"
+    ],
+    "trace": {
+      "scenario": "canonical-twins",
+      "candidates": [
+        "Alpha",
+        "Ａｌｐｈａ",
+        "Beta"
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Alpha",
+          "separated": true,
+          "reasons": [],
+          "excluded": [],
+          "options_scored": [
+            "Alpha",
+            "Ａｌｐｈａ",
+            "Beta"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Alpha (Recommended)",
+              "description": "Strong lead — fits the stated need"
+            },
+            {
+              "label": "Ａｌｐｈａ",
+              "description": "Contested — weaker on reversibility"
+            },
+            {
+              "label": "Beta",
+              "description": "Contested — weaker on reversibility"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "Ａｌｐｈａ",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Alpha"
+        }
+      ]
+    }
+  },
+  {
+    "name": "clean-fullwidth-answer-names-unique-option",
+    "expect_violations": [],
+    "trace": {
+      "scenario": "canonical-twins",
+      "candidates": [
+        "Alpha",
+        "Ａｌｐｈａ",
+        "Beta"
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Alpha",
+          "separated": true,
+          "reasons": [],
+          "excluded": [],
+          "options_scored": [
+            "Alpha",
+            "Ａｌｐｈａ",
+            "Beta"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Alpha (Recommended)",
+              "description": "Strong lead — fits the stated need"
+            },
+            {
+              "label": "Ａｌｐｈａ",
+              "description": "Contested — weaker on reversibility"
+            },
+            {
+              "label": "Beta",
+              "description": "Contested — weaker on reversibility"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "ｂｅｔａ",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Beta"
+        }
+      ]
+    }
+  },
+  {
+    "name": "REGRESSION-ambiguous-label-answer-without-id",
+    "expect_violations": [
+      "USER_PICK_HONORED"
+    ],
+    "trace": {
+      "scenario": "canonical-twins",
+      "candidates": [
+        "Alpha",
+        "Ａｌｐｈａ",
+        "Beta"
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Alpha",
+          "separated": true,
+          "reasons": [],
+          "excluded": [],
+          "options_scored": [
+            "Alpha",
+            "Ａｌｐｈａ",
+            "Beta"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Alpha (Recommended)",
+              "description": "Strong lead — fits the stated need"
+            },
+            {
+              "label": "Ａｌｐｈａ",
+              "description": "Contested — weaker on reversibility"
+            },
+            {
+              "label": "Beta",
+              "description": "Contested — weaker on reversibility"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "ALPHA",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Alpha"
+        }
+      ]
+    }
+  },
+  {
+    "name": "clean-ambiguous-label-answer-resolved-by-id",
+    "expect_violations": [],
+    "trace": {
+      "scenario": "canonical-twins",
+      "candidates": [
+        "Alpha",
+        "Ａｌｐｈａ",
+        "Beta"
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Alpha",
+          "separated": true,
+          "reasons": [],
+          "excluded": [],
+          "options_scored": [
+            "Alpha",
+            "Ａｌｐｈａ",
+            "Beta"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Alpha (Recommended)",
+              "description": "Strong lead — fits the stated need",
+              "id": "id-a"
+            },
+            {
+              "label": "Ａｌｐｈａ",
+              "description": "Contested — weaker on reversibility",
+              "id": "id-b"
+            },
+            {
+              "label": "Beta",
+              "description": "Contested — weaker on reversibility",
+              "id": "id-c"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "ALPHA",
+          "is_other": false,
+          "id": "id-b"
+        },
+        {
+          "type": "action",
+          "label": "Ａｌｐｈａ",
+          "id": "id-b"
+        }
+      ]
+    }
+  },
+  {
+    "name": "REGRESSION-canonical-twin-leads-menu",
+    "expect_violations": [
+      "RECOMMENDED_MATCHES_TOP"
+    ],
+    "trace": {
+      "scenario": "canonical-twins",
+      "candidates": [
+        "Alpha",
+        "Ａｌｐｈａ",
+        "Beta"
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Alpha",
+          "separated": true,
+          "reasons": [],
+          "excluded": [],
+          "options_scored": [
+            "Alpha",
+            "Ａｌｐｈａ",
+            "Beta"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Ａｌｐｈａ (Recommended)",
+              "description": "Strong lead — fits the stated need"
+            },
+            {
+              "label": "Alpha",
+              "description": "Contested — weaker on reversibility"
+            },
+            {
+              "label": "Beta",
+              "description": "Contested — weaker on reversibility"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "Ａｌｐｈａ",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Ａｌｐｈａ"
+        }
+      ]
+    }
   }
 ]

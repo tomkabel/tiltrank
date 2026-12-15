@@ -94,20 +94,38 @@ await checkAsync("candidate literally named Other is not the free-text path", as
 	const run = tool();
 	let inputCalled = false;
 	const label = "Other (type your own)";
+	// Clarification mode and no descriptions: the candidate's rendered row is
+	// byte-identical to the default Other row, so the collision handling is
+	// what keeps the two apart. With a description or a marker the rows would
+	// differ anyway and the check would prove nothing.
 	const options = [
-		{ label: "Alpha", id: "o1", description: "first" },
-		{ label, id: "o2", description: "the candidate" },
+		{ label: "Alpha", id: "o1" },
+		{ label, id: "o2" },
 	];
+	const params = optionParams(options, {}, { clarification: true });
 	let items;
-	const res = await run(optionParams(options), {
+	const res = await run(params, {
 		select: async (_q, rows) => ((items = rows), rows[1]),
 		input: async () => ((inputCalled = true), "should not be used"),
 	});
+	assert.equal(items[1], label, "candidate row must collide with the Other text");
+	assert.equal(new Set(items).size, items.length);
 	const p = payload(res);
 	assert.equal(p.pick, label);
 	assert.equal(p.pickId, "o2");
 	assert.notEqual(p.source, "other");
 	assert.equal(inputCalled, false);
+
+	// The sentinel row, renamed around the collision, still opens free text.
+	const sentinel = payload(
+		await run(params, {
+			select: async (_q, rows) => rows[rows.length - 1],
+			input: async () => "my own",
+		}),
+	);
+	assert.equal(sentinel.source, "other");
+	assert.equal(sentinel.pick, "my own");
+	assert.equal(sentinel.pickId, undefined);
 });
 
 await checkAsync("normal Other sentinel opens free-text input", async () => {
@@ -196,19 +214,47 @@ await checkAsync("parent abort, timer expiry, decline and UI error are distinct"
 
 await checkAsync("duplicate labels after normalization keep distinct ids", async () => {
 	const run = tool();
+	// Clarification mode and no descriptions: both rows render as "A" before
+	// the ordinal, so only the collision handling tells them apart.
 	const options = [
-		{ label: "A ", id: "o1", description: "first" },
-		{ label: "A", id: "o2", description: "second" },
+		{ label: "A ", id: "o1" },
+		{ label: "A", id: "o2" },
 	];
-	let items;
-	const res = await run(optionParams(options), {
-		select: async (_q, rows) => ((items = rows), rows[1]),
-		input: never,
-	});
-	assert.equal(new Set(items).size, items.length);
-	const p = payload(res);
-	assert.equal(p.pick, "A");
-	assert.equal(p.pickId, "o2");
+	const params = optionParams(options, {}, { clarification: true });
+	for (const [row, id] of [
+		[0, "o1"],
+		[1, "o2"],
+	]) {
+		let items;
+		const res = await run(params, {
+			select: async (_q, rows) => ((items = rows), rows[row]),
+			input: never,
+		});
+		assert.equal(new Set(items).size, items.length);
+		assert.deepEqual(items.slice(0, 2), ["A", "A (2)"]);
+		const p = payload(res);
+		assert.equal(p.pick, "A");
+		assert.equal(p.pickId, id);
+		assert.notEqual(p.source, "other");
+	}
+});
+
+await checkAsync("multiSelect keeps comma-bearing and duplicate-label rows selectable", async () => {
+	const run = tool();
+	const options = [
+		{ label: "Fast, cheap", id: "fc" },
+		{ label: "A ", id: "o1" },
+		{ label: "A", id: "o2" },
+	];
+	const params = optionParams(options, {}, { multiSelect: true, clarification: true });
+	const p = payload(await run(params, { select: never, input: async () => "1, 3, 2" }));
+	assert.deepEqual(p.picks, ["Fast, cheap", "A", "A"]);
+	assert.deepEqual(p.pickIds, ["fc", "o2", "o1"]);
+	assert.deepEqual(p.other, []);
+	const typed = payload(await run(params, { select: never, input: async () => "Fast, cheap, A" }));
+	assert.deepEqual(typed.pickIds, ["fc"]);
+	assert.deepEqual(typed.ambiguous, ["A"]);
+	assert.deepEqual(typed.other, []);
 });
 
 await checkAsync("keyboard/index selection round-trips every option", async () => {

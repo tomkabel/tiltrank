@@ -436,7 +436,7 @@ def _stability(
         total = sum(gamma_draws) or 1.0
         pw = {k: d / total for k, d in zip(names, gamma_draws)}
 
-        best_label, best_key = None, None
+        drawn: list[tuple[str, dict[str, float | None]]] = []
         for label, clean in cleaned:
             jittered: dict[str, float | None] = {}
             for k in names:
@@ -445,9 +445,16 @@ def _stability(
                     i = LEVELS.index(int(v)) + (1 if rng.random() < 0.5 else -1)
                     v = float(LEVELS[min(max(i, 0), len(LEVELS) - 1)])
                 jittered[k] = v
+            drawn.append((label, jittered))
+        # Same total order as _sort_ranked: lo, point, then the componentwise
+        # dominance of this draw's vectors, and only then the label. Without
+        # the dominance step a tied draw went to whichever label sorted last,
+        # even when the other option dominated it.
+        dominance = _dominance_net(drawn, pw)
+        best_label, best_key = None, None
+        for label, jittered in drawn:
             lo, point, _ = _bounds(jittered, pw)
-            # Same total order as rank_choices: lo, then point, then label.
-            key = (lo, point, label)
+            key = (lo, point, dominance.get(label, 0), label)
             if best_key is None or key > best_key:
                 best_label, best_key = label, key
         if best_label == top_label:
@@ -760,7 +767,7 @@ def pareto_dominance(
     reqs = _validate_requirements(requirements)
     hard_ids = [r["id"] for r in reqs if r["kind"] == "hard"]
     criteria = list(w)
-    eligible: list[tuple[str, Mapping[str, float | None]]] = []
+    eligible: list[tuple[str, dict[str, float | None]]] = []
     excluded_ids: list[str] = []
     # Use the menu-level id assignment: option_id alone collapses canonically
     # equal labels such as "Alpha" and "Ａｌｐｈａ" into one identity, which
@@ -774,7 +781,16 @@ def pareto_dominance(
         cid = ids[index]
         if not label:
             raise ValueError(f"every choice needs a non-empty label: {raw!r}")
-        if raw.get("feasible", True) is False:
+        # Same gate and same validation as rank_choices: only a real boolean
+        # excludes, and an eligible option's scores must be anchor levels or
+        # null. "false" used to stay eligible here while rank_choices rejected
+        # it, and a free number such as 73 could assert a dominance relation.
+        feasible = raw.get("feasible", True)
+        if not isinstance(feasible, bool):
+            raise ValueError(
+                f"{label!r}: 'feasible' must be true or false, got {feasible!r}"
+            )
+        if not feasible:
             excluded_ids.append(cid)
             continue
         states = _validate_constraints(label, raw.get("constraints"), hard_ids)
@@ -782,11 +798,12 @@ def pareto_dominance(
             excluded_ids.append(cid)
             continue
         scores = raw.get("scores")
-        vector = {
-            name: (scores.get(name) if isinstance(scores, Mapping) else None)
-            for name in criteria
-        }
-        eligible.append((cid, vector))
+        if not isinstance(scores, Mapping):
+            raise ValueError(
+                f"{label!r}: 'scores' must be an object of criterion -> anchor level or null"
+            )
+        # A null stays a valid input: it blocks a dominance claim downstream.
+        eligible.append((cid, _clean_sub_scores(scores, w)))
 
     relations: list[dict[str, object]] = []
     for dom_id, dom_vector in eligible:
@@ -1303,45 +1320,100 @@ def assign_choice_ids(choices: Sequence[Mapping[str, object]]) -> list[dict]:
     return result
 
 
-def _choice_lookup(
-    choices: Sequence[Mapping[str, object]], needle: object
-) -> dict | None:
-    key = canonical_key(needle)
-    if not key:
-        return None
+def _label_keys(raw: object) -> set[str]:
+    """Every canonical form under which a label can come back from the user.
+
+    ``canonical_key`` deletes format characters, but ``sanitise_label`` renders
+    them as spaces: ``Blue<ZWSP>Green`` is displayed as ``Blue Green``. A pick
+    copied verbatim from the rendered menu must still name the row, so both the
+    raw identity and the displayed form count.
+    """
+    keys = {canonical_key(raw), canonical_key(sanitise_label(raw))}
+    keys.discard("")
+    return keys
+
+
+def _resolve_choice(
+    choices: Sequence[object], needle: object
+) -> tuple[int | None, bool]:
+    """``(index, ambiguous)`` of the one choice a label-only answer names.
+
+    The exact displayed label wins first, so ``Alpha`` and ``Ａｌｐｈａ`` stay
+    distinct options. Canonical equivalence (case, compatibility forms,
+    invisible characters) is used only when it identifies exactly one row; a
+    label that canonically matches several rows is ambiguous and resolves to
+    nothing, so the caller has to ask for an id rather than pick the first.
+    """
+    label = _bare_pick(needle)
+    if not label:
+        return None, False
+    rows = [
+        (i, c.get("label")) for i, c in enumerate(choices) if isinstance(c, Mapping)
+    ]
+    exact = [i for i, raw in rows if sanitise_label(raw) == label]
+    if len(exact) == 1:
+        return exact[0], False
+    if exact:
+        return None, True
+    key = canonical_key(label)
+    loose = [i for i, raw in rows if key in _label_keys(raw)]
+    if len(loose) == 1:
+        return loose[0], False
+    return None, len(loose) > 1
+
+
+def menu_ids(choices: Sequence[object]) -> list[str | None]:
+    """The id each row is offered under: a supplied id unchanged, else generated.
+
+    Supplied opaque ids are never rewritten, so a log reader can map
+    ``confirmed_id`` and offered ids back to scored rows without regenerating
+    anything. Rows without one get :func:`assign_choice_ids`' id, which keeps
+    canonically equal labels distinct. A non-object row has no id.
+    """
+    mappings = [c for c in choices if isinstance(c, Mapping)]
+    generated = iter(item["id"] for item in assign_choice_ids(mappings))
+    result: list[str | None] = []
     for choice in choices:
         if not isinstance(choice, Mapping):
+            result.append(None)
             continue
-        if canonical_key(choice.get("label")) == key:
-            return dict(choice)
-    return None
+        fresh = next(generated)
+        supplied = choice.get("id")
+        result.append(
+            supplied if isinstance(supplied, str) and supplied.strip() else fresh
+        )
+    return result
 
 
-def _offered_labels(
-    payload: Mapping[str, object], choices: Sequence[Mapping[str, object]]
-) -> tuple[set[str], set[str]] | None:
-    """Canonical labels and raw ids explicitly offered, or None when absent."""
+def _offered_rows(
+    payload: Mapping[str, object],
+    choices: Sequence[object],
+    ids: Sequence[str | None],
+) -> set[int] | None:
+    """Row indexes explicitly offered, or None when ``choices_offered`` is absent.
+
+    An entry equal to a row's id offers that row and only that row: an opaque
+    id never widens to another row through a shared canonical label. Any other
+    entry is a displayed label, resolved like a pick (exact first, canonical
+    only when unique). An ambiguous label offers nothing.
+    """
     raw = payload.get("choices_offered")
     if raw is None:
         return None
     if not isinstance(raw, list):
         raise ValueError("'choices_offered' must be a list of labels or ids")
-    ids: set[str] = set()
-    for choice in choices:
-        cid = choice.get("id") if isinstance(choice, Mapping) else None
-        if isinstance(cid, str) and cid in raw:
-            ids.add(cid)
-    labels: set[str] = set()
+    offered: set[int] = set()
     for entry in raw:
         if not isinstance(entry, str):
             continue
-        match = next(
-            (c for c in choices if isinstance(c, Mapping) and c.get("id") == entry),
-            None,
-        )
-        labels.add(canonical_key(match.get("label") if match else entry))
-    labels.discard("")
-    return labels, ids
+        by_id = [i for i, cid in enumerate(ids) if cid is not None and cid == entry]
+        if by_id:
+            offered.update(by_id)
+            continue
+        index, _ambiguous = _resolve_choice(choices, entry)
+        if index is not None:
+            offered.add(index)
+    return offered
 
 
 def decision_state(
@@ -1354,100 +1426,84 @@ def decision_state(
     ``attempted_override``; new free text is a ``revised_decision_required``;
     ``abstained`` is an abstention and ``timed_out`` an expiry. No state is
     inferred from the recommendation text.
+
+    Every branch resolves the answer to one row first and then checks that
+    row's own eligibility. Eligibility is keyed by the displayed label the
+    verdict ranked, never by the canonical key, so an excluded ``Alpha`` cannot
+    make an eligible ``Ａｌｐｈａ`` unselectable, nor the reverse. An opaque
+    ``pick_id`` is authoritative; a label-only pick that canonically matches
+    several rows is ``ambiguous_pick`` and needs an id. An unknown or rejected
+    id is kept in ``attempted_id``, separate from the attempted label.
     """
     choices = payload.get("choices") or []
     if not isinstance(choices, list):
         choices = []
-    eligible = {canonical_key(r.label) for r in verdict.ranked}
-    excluded = {canonical_key(r.label) for r in verdict.excluded}
+    # Excluded rows need no set of their own: anything not ranked is refused.
+    eligible = {r.label for r in verdict.ranked}
+    ids = menu_ids(choices)
 
     pick_raw = payload.get("pick")
     pick = _bare_pick(pick_raw) if isinstance(pick_raw, str) else None
+    pick = pick or None
     pick_id = payload.get("pick_id")
     pick_id = pick_id if isinstance(pick_id, str) and pick_id.strip() else None
     pick_source = payload.get("pick_source")
-    offered = _offered_labels(payload, choices)
-    offered_labels, offered_ids = offered if offered is not None else (None, None)
+    offered = _offered_rows(payload, choices, ids)
 
     selected_ids = payload.get("selected_ids")
     narrowing_only = payload.get("multi_select") is True and isinstance(
         selected_ids, list
     )
 
-    by_label = _choice_lookup(choices, pick) if pick else None
-    by_id = next(
-        (
-            dict(c)
-            for c in choices
-            if isinstance(c, Mapping) and pick_id and c.get("id") == pick_id
-        ),
-        None,
-    )
-
     confirmed_pick: str | None = None
     confirmed_id: str | None = None
     attempted: str | None = None
+    attempted_id: str | None = None
     revised = False
+    ambiguous = False
 
-    def is_offered(choice: Mapping[str, object]) -> bool:
-        if offered_labels is None:
-            return True
-        cid = choice.get("id")
-        return canonical_key(choice.get("label")) in offered_labels or (
-            isinstance(cid, str) and cid in (offered_ids or set())
-        )
+    def label_of(index: int) -> str:
+        return sanitise_label(choices[index].get("label"))  # type: ignore[union-attr]
 
-    if pick_id is not None or pick is not None:
-        if by_id is not None and pick is not None:
-            if canonical_key(by_id.get("label")) != canonical_key(pick):
-                attempted = pick
-                revised = True
-            elif canonical_key(by_id.get("label")) in excluded:
-                attempted = pick
-            elif not is_offered(by_id):
-                attempted = pick
-            else:
-                confirmed_pick = sanitise_label(by_id.get("label"))
-                confirmed_id = pick_id
-        elif by_id is not None:
-            key = canonical_key(by_id.get("label"))
-            if key in eligible and is_offered(by_id):
-                confirmed_pick = sanitise_label(by_id.get("label"))
-                confirmed_id = (
-                    by_id.get("id")
-                    if isinstance(by_id.get("id"), str)
-                    else option_id(by_id)
-                )
-            elif key in excluded:
-                attempted = sanitise_label(by_id.get("label"))
-            elif not is_offered(by_id):
-                attempted = sanitise_label(by_id.get("label"))
-        elif pick_id is not None:
+    def settle(index: int, shown: str | None) -> None:
+        nonlocal confirmed_pick, confirmed_id, attempted, attempted_id
+        label = label_of(index)
+        if label in eligible and (offered is None or index in offered):
+            confirmed_pick, confirmed_id = label, ids[index]
+        else:
+            # Excluded, never offered, or not a row this verdict ranked.
+            attempted, attempted_id = shown or label, ids[index]
+
+    if pick_id is not None:
+        by_id = [i for i, cid in enumerate(ids) if cid is not None and cid == pick_id]
+        if len(by_id) != 1:
             # An opaque id that names no choice is never resolved through text.
-            attempted = pick
-        elif pick is not None:
-            attempted = pick
-            if pick_source == "other" or by_label is None:
-                revised = True
-            elif canonical_key(pick) in eligible:
-                if offered_labels is None or canonical_key(pick) in offered_labels:
-                    if by_label is None:
-                        # Eligible label known only from the verdict.
-                        confirmed_pick = pick
-                    else:
-                        confirmed_pick = sanitise_label(by_label.get("label"))
-                        confirmed_id = (
-                            by_label.get("id")
-                            if isinstance(by_label.get("id"), str)
-                            else option_id(by_label)
-                        )
-            elif canonical_key(pick) in excluded:
-                pass
+            attempted, attempted_id = pick, pick_id
+        elif pick is None:
+            settle(by_id[0], None)
+        else:
+            index, unclear = _resolve_choice(choices, pick)
+            agrees = index == by_id[0] or (
+                index is None
+                and unclear
+                and canonical_key(pick) in _label_keys(choices[by_id[0]].get("label"))  # type: ignore[union-attr]
+            )
+            if agrees:
+                settle(by_id[0], pick)
             else:
-                revised = True
+                attempted, attempted_id, revised = pick, pick_id, True
+    elif pick is not None:
+        attempted = pick
+        index, ambiguous = _resolve_choice(choices, pick)
+        if pick_source == "other" or (index is None and not ambiguous):
+            revised = True
+            ambiguous = False
+        elif index is not None:
+            settle(index, pick)
 
     if confirmed_pick is not None:
         attempted = None
+        attempted_id = None
         revised = False
 
     abstention = payload.get("abstained") is True
@@ -1458,6 +1514,8 @@ def decision_state(
 
     return {
         "attempted_override": attempted,
+        "attempted_id": attempted_id,
+        "ambiguous_pick": ambiguous,
         "confirmed_pick": confirmed_pick,
         "confirmed_id": confirmed_id,
         "abstention": abstention,
@@ -1471,6 +1529,12 @@ def decision_state(
 
 
 def _raise_for_unconfirmed(state: dict[str, object]) -> None:
+    if state.get("ambiguous_pick"):
+        raise ValueError(
+            f"'pick' {state['attempted_override']!r} matches more than one option "
+            "once case and character forms are folded. Send that option's "
+            "'pick_id' instead of guessing which row was meant"
+        )
     if state["revised_decision_required"]:
         raise ValueError(
             f"'pick' {state['attempted_override']!r} is new free text, not an "
@@ -1535,6 +1599,33 @@ def decision_fields(
     return str(state["confirmed_pick"]), timed_out
 
 
+def _log_rows(payload: Mapping[str, object]) -> list[dict]:
+    """The option rows a log record keeps, each with the exact id it was offered under.
+
+    ``confirmed_id``, ``attempted_id`` and id entries in ``choices_offered``
+    refer to these ids. A supplied opaque id is written unchanged and a missing
+    one is the id :func:`decision_state` resolved against, so a reader maps
+    them back to rows without regenerating anything.
+    """
+    choices = payload.get("choices") or []
+    if not isinstance(choices, list):
+        return []
+    ids = menu_ids(choices)
+    return [
+        {
+            "id": ids[index],
+            "label": sanitise_label(c.get("label", "")),
+            "scores": c.get("scores"),
+            "evidence": c.get("evidence"),
+            "feasible": c.get("feasible", True),
+            "constraints": c.get("constraints"),
+            "aliases": c.get("aliases") or [],
+        }
+        for index, c in enumerate(choices)
+        if isinstance(c, Mapping)
+    ]
+
+
 def append_log(path: Path, payload: Mapping[str, object], verdict: Verdict) -> None:
     """One JSONL line per decision. A convenience record, not a tamper-evident ledger.
 
@@ -1567,17 +1658,7 @@ def append_log(path: Path, payload: Mapping[str, object], verdict: Verdict) -> N
         )
         else "ranking",
         "weights": dict(payload.get("weights") or DEFAULT_WEIGHTS),  # type: ignore[arg-type]
-        "choices": [
-            {
-                "label": sanitise_label(c.get("label", "")),
-                "scores": c.get("scores"),
-                "evidence": c.get("evidence"),
-                "feasible": c.get("feasible", True),
-                "constraints": c.get("constraints"),
-                "aliases": c.get("aliases") or [],
-            }
-            for c in payload.get("choices", [])  # type: ignore[union-attr]
-        ],
+        "choices": _log_rows(payload),
         "question": sanitise_label(payload.get("question")) or None,
         "requirements": list(verdict.requirements),
         "verdict": _verdict_to_dict(verdict),
@@ -1615,9 +1696,12 @@ def append_override_attempt(
     containment and O_NOFOLLOW append rules as :func:`append_log` apply.
     """
     state = decision_state(payload, verdict)
-    if state["attempted_override"] is None:
+    if state["attempted_override"] is None and state["attempted_id"] is None:
+        # An unknown opaque id with no label is still an attempt worth keeping:
+        # it is recorded in attempted_id, never as a confirmed pick.
         raise ValueError(
-            "not an attempted override: decision_state found no attempted_override"
+            "not an attempted override: decision_state found neither an "
+            "attempted_override nor an attempted_id"
         )
     if state["confirmed_pick"] is not None:
         raise ValueError(
@@ -1629,17 +1713,7 @@ def append_override_attempt(
         "schema_version": 2,
         "kind": "override_attempt",
         "weights": dict(payload.get("weights") or DEFAULT_WEIGHTS),  # type: ignore[arg-type]
-        "choices": [
-            {
-                "label": sanitise_label(c.get("label", "")),
-                "scores": c.get("scores"),
-                "evidence": c.get("evidence"),
-                "feasible": c.get("feasible", True),
-                "constraints": c.get("constraints"),
-                "aliases": c.get("aliases") or [],
-            }
-            for c in payload.get("choices", [])  # type: ignore[union-attr]
-        ],
+        "choices": _log_rows(payload),
         "question": sanitise_label(payload.get("question")) or None,
         "requirements": list(verdict.requirements),
         "verdict": _verdict_to_dict(verdict),

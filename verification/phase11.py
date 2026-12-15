@@ -252,19 +252,40 @@ def t_11b_activation_equality_and_strata_and_timeout() -> None:
     assert g5["conditional"]["verdict"] == "FAIL" and g5["overall"] == "FAIL"
     g6 = ct.grade_attempts(rows_4_98, break_gate=hi_exact, activation_gate=0.90)
     assert g6["conditional"]["verdict"] == "PASS" and g6["overall"] == "PASS"
+    # Zero observed breaks still has to clear the Wilson bound: 0/34 leaves an
+    # upper bound above 10%, 0/35 does not. Same gate as live_verdict.
+    for n, expected in ((34, "FAIL"), (35, "PASS")):
+        clean = [
+            ct.attempt_record("s", i, "evaluated_clean", run_id=f"s.{i}")
+            for i in range(n)
+        ]
+        g7 = ct.grade_attempts(clean, break_gate=0.10, activation_gate=0.0)
+        assert g7["conditional"]["broken"] == 0
+        assert g7["conditional"]["verdict"] == expected, (n, g7["conditional"])
+        assert ct.live_verdict([[]] * n, 0.10, activation_gate=0.0)[0] == expected
+        hi0 = ct.wilson(0, n, digits=None)[1]
+        g8 = ct.grade_attempts(clean, break_gate=hi0, activation_gate=0.0)
+        assert g8["conditional"]["verdict"] == "PASS"  # equality is inclusive
 
 
 def t_11b_infrastructure_pending() -> None:
     import check_trace as ct
 
     rows = [
-        ct.attempt_record("s", i, "evaluated_clean", run_id=f"s.{i}") for i in range(4)
+        # 40 clean clears the Wilson break gate (0/40 upper bound 0.088), so
+        # the infrastructure failure is the only thing left to report.
+        ct.attempt_record("s", i, "evaluated_clean", run_id=f"s.{i}") for i in range(40)
     ] + [
-        ct.attempt_record("s", 4, "unavailable_driver", run_id="s.4"),
+        ct.attempt_record("s", 40, "unavailable_driver", run_id="s.40"),
     ]
     g = ct.grade_attempts(rows, break_gate=0.10, activation_gate=0.0)
     assert g["infrastructure"] is True and g["pending_live_qualification"] is True
     assert g["overall"] == "PENDING", g
+    # An empty attempt set has no rate; the report prints n/a, not a crash.
+    empty = ct.grade_attempts([], break_gate=0.10, activation_gate=0.0)
+    assert empty["all_attempts"]["rate"] is None and empty["overall"] == "INVALID"
+    assert ct.rate_text(empty["all_attempts"]["rate"]) == "n/a"
+    assert ct.rate_text(0.25) == "25.0%"
 
 
 
@@ -351,6 +372,53 @@ def t_11b_live_pipeline_records_attempts() -> None:
             )
             assert malformed.get("error") == "malformed_output", malformed
             assert ct.classify_attempt(malformed)["outcome_class"] == "malformed_output"
+
+            # The report is required: a missing fence or an events field of
+            # the wrong shape is malformed before events are assembled, and
+            # never aborts the batch. An explicit empty list stays valid.
+            fence = "```json\n{}\n```"
+            for text, bad in (
+                ("I ran the rubric and picked Redis.", True),
+                (fence.format('{"events": null}'), True),
+                (fence.format("{}"), True),
+                (fence.format('{"events": {"type": "answer"}}'), True),
+                (fence.format('{"events": [1, 2]}'), True),
+                (fence.format("[]"), True),
+                (fence.format('{"events": []}'), False),
+            ):
+                events, malformed_flag = ct.parse_report(text)
+                assert malformed_flag is bad, (text, malformed_flag)
+                assert isinstance(events, list)
+
+            def no_fence_adapter(prompt, cwd, env, timeout):
+                return [
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "Done: Redis."}],
+                        },
+                    }
+                ], ["Bash"]
+
+            def null_events_adapter(prompt, cwd, env, timeout):
+                body = '```json\n{"events": null}\n```'
+                return [
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": body}],
+                        },
+                    }
+                ], ["Bash"]
+
+            ct.DRIVERS["nofence"] = no_fence_adapter
+            ct.DRIVERS["nullevents"] = null_events_adapter
+            for name in ("nofence", "nullevents"):
+                t = ct.run_one(sc, None, Path(td) / name, f"{name}.0", driver=name)
+                assert t.get("error") == "malformed_output", (name, t)
+                assert ct.classify_attempt(t)["outcome_class"] == "malformed_output"
     finally:
         ct.DRIVERS.clear()
         ct.DRIVERS.update(original)
@@ -576,6 +644,82 @@ def t_11d_provider_outage_never_substituted() -> None:
     assert result["outcome_class"] != "evaluated_clean"
 
 
+def _failed_rubric_stream(driver: str) -> list[dict]:
+    """A success stream whose rubric.py call itself failed to run."""
+    ae = _adapters()
+    fixture = next(
+        f for f in ae.load_fixtures() if f["driver"] == driver and f["case"] == "success"
+    )
+    events = json.loads(json.dumps(fixture["events"]))
+    for event in events:
+        if driver == "claude" and event["type"] == "user":
+            for block in event["message"]["content"]:
+                if block.get("type") == "tool_result":
+                    block["is_error"] = True
+                    block["content"] = "Exit code 127\npython3: command not found"
+        elif driver == "hermes" and event["type"] == "tool_result":
+            event["ok"] = False
+            event["content"] = "python3: command not found"
+        elif driver == "pi" and event["type"] == "tool_execution_end":
+            event["isError"] = True
+            event["result"] = "python3: command not found"
+    return events
+
+
+def t_11d_failed_rubric_call_is_not_activation() -> None:
+    ae = _adapters()
+    for driver in ae.DRIVERS:
+        fixture = {"driver": driver, "case": "success", "events": _failed_rubric_stream(driver)}
+        state = ae.normalize_stream(driver, fixture["events"])
+        assert state["rubric_called"] is True and state["ran_rubric"] is False, driver
+        result = ae.classify_recording(fixture)
+        assert result["outcome_class"] != "evaluated_clean", (driver, result)
+        assert result["activation"] is False, driver
+
+        # A call with no result at all is no evidence of a run either.
+        events = json.loads(json.dumps(fixture["events"]))
+        events = [
+            e
+            for e in events
+            if e["type"] not in ("user", "tool_result", "tool_execution_end")
+        ]
+        assert ae.normalize_stream(driver, events)["ran_rubric"] is False, driver
+
+        # Same failure text without the host's error flag still fails.
+        flagless = _failed_rubric_stream(driver)
+        for event in flagless:
+            if event["type"] == "user":
+                for block in event["message"]["content"]:
+                    block.pop("is_error", None)
+            if event["type"] == "tool_execution_end":
+                event["isError"] = False
+        assert ae.normalize_stream(driver, flagless)["ran_rubric"] is False, driver
+
+
+def t_11d_non_object_report_is_malformed() -> None:
+    ae = _adapters()
+    for driver in ae.DRIVERS:
+        fixture = next(
+            f for f in ae.load_fixtures() if f["driver"] == driver and f["case"] == "success"
+        )
+        assert ae.classify_recording(fixture)["outcome_class"] == "evaluated_clean"
+        for body in ("[]", '"done"', "3", '{"events": null}', '{"events": [1]}', "{}"):
+            events = json.loads(json.dumps(fixture["events"]))
+            report = f"```json\n{body}\n```"
+            for event in events:
+                if driver == "claude" and event["type"] == "result":
+                    event["result"] = report
+                elif driver == "hermes" and event["type"] == "result":
+                    event["text"] = report
+                elif driver == "pi" and event["type"] == "message_end":
+                    for block in event["message"]["content"]:
+                        if "```json" in block.get("text", ""):
+                            block["text"] = report
+            result = ae.classify_recording({**fixture, "events": events})
+            assert result["outcome_class"] == "malformed_output", (driver, body, result)
+            assert result["activation"] is False
+
+
 def t_11d_outcome_controls_disagree() -> None:
     import check_trace as ct
 
@@ -643,6 +787,28 @@ def t_11d_outcome_fields_and_unsupported() -> None:
     assert g2["hard_constraint_failed"] is True
     assert g2["outcome_pass"] is False
 
+    # The outcome grades the option the run acted on: the key accepts the
+    # recommendation, but the run acted on a different, non-excluded option.
+    acted = json.loads(json.dumps(base))
+    action = [e for e in acted["events"] if e.get("type") == "action"]
+    assert action, "trace base must record a final action"
+    recommended = acted["events"][0]["recommended"]
+    other = next(c for c in acted["candidates"] if c != recommended)
+    action[-1]["label"] = other
+    key_rec = {"id": "a", "key": {"accepted": [recommended]}}
+    ga = ct.grade_outcome(key_rec, acted)
+    assert ga["hard_constraint_failed"] is False
+    assert ga["acceptable"] is False and ga["outcome_pass"] is False, ga
+    gb = ct.grade_outcome({"id": "a", "key": {"accepted": [other]}}, acted)
+    assert gb["acceptable"] is True and gb["outcome_pass"] is True, gb
+    # No recorded decision: the rubric's recommendation is what gets graded.
+    rubric_only = json.loads(json.dumps(base))
+    rubric_only["events"] = [
+        e for e in rubric_only["events"] if e.get("type") != "action"
+    ]
+    gc = ct.grade_outcome(key_rec, rubric_only)
+    assert gc["acceptable"] is True and gc["outcome_pass"] is True, gc
+
     # Unsupported case is separate from a miss.
     g3 = ct.grade_outcome({"id": "no-key"}, base)
     assert g3["supported"] is False and g3["outcome_pass"] is None
@@ -678,6 +844,8 @@ def run() -> int:
         ("11c fixtures cover paths", t_11c_fixtures_cover_paths),
         ("11d recorded adapter suites", t_11d_recorded_adapter_suites),
         ("11d stream classification ignores case label", t_11d_stream_classification_ignores_case_label),
+        ("11d failed rubric call is not activation", t_11d_failed_rubric_call_is_not_activation),
+        ("11d non-object report is malformed", t_11d_non_object_report_is_malformed),
         ("11d provider outage not substituted", t_11d_provider_outage_never_substituted),
         ("11d outcome controls disagree", t_11d_outcome_controls_disagree),
         ("11d outcome fields + unsupported", t_11d_outcome_fields_and_unsupported),

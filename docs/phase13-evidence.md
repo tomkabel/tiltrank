@@ -41,8 +41,9 @@ Results:
   writes nothing and `test_rubric.py` still reports 66 passing tests.
 - The pi extension's `multiSelect` branch keeps the exact no-id payload
   `{timedOut: false, picks, other}` and, when options carry ids, adds a `pickIds`
-  array aligned with `picks` (first matching option id wins when two labels
-  normalise to the same text). It echoes a supplied question `revision` on the
+  array aligned with `picks`, one id per selected row (row numbers are the
+  selection token; a typed label shared by several rows is returned in
+  `ambiguous` rather than resolved to the first id). It echoes a supplied question `revision` on the
   narrowing result just as it already did on single-select and free-text
   answers. Sanitisation, marker stripping, `other` handling and all failure
   replies are unchanged.

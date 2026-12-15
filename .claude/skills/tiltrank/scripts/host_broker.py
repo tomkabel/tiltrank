@@ -16,8 +16,11 @@ Design rules enforced here:
 * Receipts live in an append-only JSONL store outside the model worker. Rows are
   authenticated with an HMAC the worker never sees, so tampering is detected
   even when the plain content digest is recomputed.
-* Every effect is one-use. An unknown final state consumes the grant and must be
-  reconciled before any retry can be authorized.
+* Every effect is one-use. The effect intent is written to the store before the
+  effect runs, so an unknown or mismatching final state survives a restart and
+  must be reconciled before any new grant for that decision can be issued.
+* "Verified" means the independently observed final state equals the state the
+  grant authorized, not merely that something was observed.
 * A legacy ``{"kind": "decision"}`` JSONL row is readable as unverified advisory
   history; ``verify_record`` returns False for it and for any receipt missing a
   valid MAC.
@@ -33,6 +36,20 @@ import secrets
 from pathlib import Path
 
 GENESIS = "genesis"
+_INTENT_EVENT = "pending_reconcile"
+_DONE_EVENT = "effect_done"
+_PENDING_FIELDS = (
+    "decision_id",
+    "target",
+    "expected_digest",
+    "dedup_id",
+    "revision",
+    "pick_id",
+    "operation",
+    "argument_digest",
+    "actor",
+    "standing",
+)
 _AUTHENTIC_KINDS = ("receipt", "event", "standing")
 _RECEIPT_FIELDS = (
     "kind",
@@ -71,6 +88,18 @@ def _is_number(value: object) -> bool:
         and not isinstance(value, bool)
         and math.isfinite(float(value))
     )
+
+
+def _state_digest(value: object) -> str | None:
+    """Type-sensitive digest of a state value; None when it has no JSON form.
+
+    ``1``, ``1.0`` and ``True`` digest differently, so an observer reporting a
+    lookalike value never matches the authorized one.
+    """
+    try:
+        return _sha256(_canonical(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def _denied(reason: str) -> dict:
@@ -142,7 +171,10 @@ class AuthorityStore:
         if not self.path.exists():
             return []
         text = self.path.read_text(encoding="utf-8")
-        return [line for line in text.splitlines() if line.strip()]
+        # Split on the writer's "\n" only. str.splitlines() would also break on
+        # U+2028, U+2029 and U+0085, which json.dumps(ensure_ascii=False) leaves
+        # inside a row, and tear one authenticated record into two bad halves.
+        return [line for line in text.split("\n") if line.strip()]
 
     def append(self, event: dict) -> dict:
         """Append one authenticated row, preserving every existing byte."""
@@ -258,6 +290,25 @@ class MockObserver:
         self.effects = list(effects or [])
         self.unknown = bool(unknown)
 
+    def expected_state(
+        self, operation: str, arguments: dict, target: str
+    ) -> tuple[bool, object]:
+        """The final state an authorized effect must leave, if derivable.
+
+        Returns ``(supported, expected)``. The broker refuses to dispatch an
+        operation whose expected state cannot be derived, because it could
+        never verify that operation's effect.
+        """
+        if operation == "set" and isinstance(arguments, dict) and "value" in arguments:
+            return True, arguments["value"]
+        return False, None
+
+    def observe(self, target: str) -> tuple[bool, object]:
+        """``(known, value)``. ``None`` is a legitimate known value here."""
+        if self.unknown:
+            return False, None
+        return True, self.state.get(target)
+
     def apply(self, operation: str, arguments: dict, target: str) -> dict:
         # Support is intentionally tiny and reversible: the only operation the
         # contract test needs is a setting write.
@@ -328,6 +379,38 @@ class HostBroker:
         self.pending: dict[str, dict] = {}
         self.standing: dict[str, dict] = {}
         self.standing_used: set[str] = set()
+        self.recover()
+
+    def recover(self) -> dict:
+        """Rebuild consumed and pending effects from the authenticated store.
+
+        Every intent row consumed its grant, and an intent without a matching
+        done row is still pending. Rows that fail ``verify_record`` are ignored,
+        so a forged row can neither consume nor release authority. Decisions
+        themselves are not persisted: a host re-freezes them after a restart,
+        and ``confirm`` keeps denying any decision whose effect is pending.
+        """
+        intents: dict[str, dict] = {}
+        done: set[str] = set()
+        for row in self.store.records():
+            if row.get("kind") != "event" or not self.store.verify_record(row):
+                continue
+            dedup_id = row.get("dedup_id")
+            if not isinstance(dedup_id, str):
+                continue
+            if row.get("event") == _INTENT_EVENT:
+                intents[dedup_id] = row
+            elif row.get("event") == _DONE_EVENT:
+                done.add(dedup_id)
+        for dedup_id, row in intents.items():
+            if row.get("standing"):
+                self.standing_used.add(dedup_id)
+            else:
+                self.used.add(dedup_id)
+            key = row.get("pending_key")
+            if dedup_id not in done and isinstance(key, str):
+                self.pending[key] = {f: row.get(f) for f in _PENDING_FIELDS}
+        return {"pending": sorted(self.pending), "consumed": len(intents)}
 
     # -- decision lifecycle ------------------------------------------------ #
 
@@ -353,6 +436,13 @@ class HostBroker:
             raise ValueError("eligible_ids must be a list of non-empty strings")
         if not isinstance(evidence_digest, str) or not evidence_digest:
             raise ValueError("evidence_digest must be a non-empty string")
+        if decision_id in self.decisions:
+            # Freezing over a live (or cancelled) decision would silently reset
+            # its revision, eligible set and cancellation. Changes go through
+            # revise(); a cancelled decision stays cancelled.
+            raise ValueError(
+                f"decision_id {decision_id!r} is already frozen; use revise()"
+            )
         decision = {
             "actor": actor,
             "decision_id": decision_id,
@@ -403,6 +493,10 @@ class HostBroker:
             return {"grant": None, "denied": "never-offered"}
         if decision["cancelled"]:
             return {"grant": None, "denied": "cancelled"}
+        if decision_id in self.pending:
+            # An earlier effect has an unknown or unverified final state. No
+            # new grant, whatever its expiry, until reconcile() closes it.
+            return {"grant": None, "denied": "pending-reconcile"}
         if not decision.get("offered"):
             # Confirmation is only meaningful after this exact revision was
             # shown. `revise` resets `offered`, so an old offer cannot confirm
@@ -530,56 +624,35 @@ class HostBroker:
             return _denied("argument-mismatch")
         if argument_digest(arguments) != stored["argument_digest"]:
             return _denied("argument-mismatch")
+        if stored["decision_id"] in self.pending:
+            # A second grant issued before the first effect went pending must
+            # not become a blind retry.
+            return _denied("pending-reconcile")
 
-        # Consume before the effect: a crash or an unknown final state must not
-        # leave a grant replayable.
-        self.used.add(stored["dedup_id"])
-        self.observer.apply(operation, arguments, target)
-        final_state = self.observer.verify(target)
-        if final_state is None:
-            self.pending[stored["decision_id"]] = {
+        return self._apply_and_verify(
+            key=stored["decision_id"],
+            pending={
                 "decision_id": stored["decision_id"],
                 "target": target,
-                "expected": arguments.get("value"),
                 "dedup_id": stored["dedup_id"],
                 "revision": stored["revision"],
                 "pick_id": stored["pick_id"],
                 "operation": operation,
                 "argument_digest": stored["argument_digest"],
                 "actor": stored["actor"],
-            }
-            self.store.append(
-                {
-                    "kind": "event",
-                    "event": "pending_reconcile",
-                    "decision_id": stored["decision_id"],
-                    "dedup_id": stored["dedup_id"],
-                }
-            )
-            return {
-                "status": "pending_reconcile",
-                "receipt": None,
-                "reason": "unknown-final-state",
-                "verified_final_state": None,
-            }
-
-        receipt = self._receipt(
-            stored,
-            operation=operation,
+                "standing": False,
+            },
             arguments=arguments,
-            target=target,
-            verified_final_state=final_state,
+            consume=lambda: self.used.add(stored["dedup_id"]),
         )
-        recorded = self.store.append(receipt)
-        return {
-            "status": "applied",
-            "receipt": recorded,
-            "reason": None,
-            "verified_final_state": final_state,
-        }
 
     def reconcile(self, decision_id: str) -> dict:
-        """Re-observe a pending effect. No new effect is applied."""
+        """Re-observe a pending effect. No new effect is applied.
+
+        ``decision_id`` is the ``reconcile_key`` a pending dispatch returned:
+        the decision id for a confirmed grant, ``standing:<token>`` for a
+        standing grant.
+        """
         pending = self.pending.get(decision_id)
         if pending is None:
             return {
@@ -587,29 +660,25 @@ class HostBroker:
                 "reason": "nothing-pending",
                 "verified_final_state": None,
             }
-        final_state = self.observer.verify(pending["target"])
-        if final_state is None:
+        known, final_state = self._observe(pending["target"])
+        if not known:
             return {
                 "status": "pending_reconcile",
                 "reason": "still-unknown",
                 "verified_final_state": None,
             }
+        if _state_digest(final_state) != pending.get("expected_digest"):
+            return {
+                "status": "pending_reconcile",
+                "reason": "final-state-mismatch",
+                "verified_final_state": None,
+                "observed_final_state": final_state,
+            }
         del self.pending[decision_id]
         # Reconciliation closes the effect with an authenticated receipt, not a
         # loose event: the verified final state is the same field a direct
         # dispatch receipt carries.
-        receipt = self._effect_receipt(
-            decision_id=pending.get("decision_id", decision_id),
-            revision=pending.get("revision"),
-            pick_id=pending.get("pick_id"),
-            operation=pending.get("operation"),
-            argument_digest=pending.get("argument_digest"),
-            actor=pending.get("actor"),
-            dedup_id=pending.get("dedup_id"),
-            target=pending.get("target"),
-            verified_final_state=final_state,
-        )
-        self.store.append(receipt)
+        self._close(pending, final_state)
         return {"status": "verified", "verified_final_state": final_state}
 
     def grant_standing(self, authority_id: str, scope: dict, expires_at: float) -> dict:
@@ -655,39 +724,80 @@ class HostBroker:
         if not isinstance(arguments, dict):
             return _denied("malformed-arguments")
 
-        self.standing_used.add(stored["token"])
-        self.observer.apply(operation, arguments, target)
-        final_state = self.observer.verify(target)
-        if final_state is None:
-            self.pending[f"standing:{stored['token']}"] = {
+        return self._apply_and_verify(
+            key=f"standing:{stored['token']}",
+            pending={
                 "decision_id": f"standing:{stored['authority_id']}",
                 "target": target,
-                "expected": arguments.get("value"),
                 "dedup_id": stored["token"],
                 "revision": None,
                 "pick_id": None,
                 "operation": operation,
                 "argument_digest": argument_digest(arguments),
                 "actor": stored["authority_id"],
+                "standing": True,
+            },
+            arguments=arguments,
+            consume=lambda: self.standing_used.add(stored["token"]),
+        )
+
+    # -- internals --------------------------------------------------------- #
+
+    def _observe(self, target: str) -> tuple[bool, object]:
+        observe = getattr(self.observer, "observe", None)
+        if callable(observe):
+            known, value = observe(target)
+            return bool(known), value
+        # Legacy observer: None is the only "unknown" signal it can give.
+        value = self.observer.verify(target)
+        return value is not None, value
+
+    def _apply_and_verify(
+        self, *, key: str, pending: dict, arguments: dict, consume
+    ) -> dict:
+        """Persist intent, apply once, and accept only the authorized state."""
+        derive = getattr(self.observer, "expected_state", None)
+        if not callable(derive):
+            return _denied("unsupported-operation")
+        supported, expected = derive(pending["operation"], arguments, pending["target"])
+        if not supported:
+            return _denied("unsupported-operation")
+        expected_digest = _state_digest(expected)
+        if expected_digest is None:
+            return _denied("unsupported-operation")
+        pending = dict(pending, expected_digest=expected_digest)
+
+        # Consume, then persist the intent, before the effect: a crash or an
+        # unknown final state must leave neither a replayable grant nor a
+        # forgotten in-flight effect. recover() rebuilds both from this row.
+        consume()
+        self.pending[key] = pending
+        self.store.append(
+            {
+                "kind": "event",
+                "event": _INTENT_EVENT,
+                "pending_key": key,
+                **{field: pending[field] for field in _PENDING_FIELDS},
             }
-            return {
+        )
+        self.observer.apply(pending["operation"], arguments, pending["target"])
+        known, final_state = self._observe(pending["target"])
+        if not known or _state_digest(final_state) != expected_digest:
+            result = {
                 "status": "pending_reconcile",
                 "receipt": None,
-                "reason": "unknown-final-state",
+                "reason": "unknown-final-state"
+                if not known
+                else "final-state-mismatch",
                 "verified_final_state": None,
+                "reconcile_key": key,
             }
-        receipt = self._effect_receipt(
-            decision_id=f"standing:{stored['authority_id']}",
-            revision=None,
-            pick_id=None,
-            operation=operation,
-            argument_digest=argument_digest(arguments),
-            actor=stored["authority_id"],
-            dedup_id=stored["token"],
-            target=target,
-            verified_final_state=final_state,
-        )
-        recorded = self.store.append(receipt)
+            if known:
+                result["observed_final_state"] = final_state
+            return result
+
+        del self.pending[key]
+        recorded = self._close(pending, final_state)
         return {
             "status": "applied",
             "receipt": recorded,
@@ -695,7 +805,29 @@ class HostBroker:
             "verified_final_state": final_state,
         }
 
-    # -- internals --------------------------------------------------------- #
+    def _close(self, pending: dict, final_state: object) -> dict:
+        """Write the receipt, then the done marker that releases the intent."""
+        receipt = self._effect_receipt(
+            decision_id=pending["decision_id"],
+            revision=pending["revision"],
+            pick_id=pending["pick_id"],
+            operation=pending["operation"],
+            argument_digest=pending["argument_digest"],
+            actor=pending["actor"],
+            dedup_id=pending["dedup_id"],
+            target=pending["target"],
+            verified_final_state=final_state,
+        )
+        recorded = self.store.append(receipt)
+        self.store.append(
+            {
+                "kind": "event",
+                "event": _DONE_EVENT,
+                "decision_id": pending["decision_id"],
+                "dedup_id": pending["dedup_id"],
+            }
+        )
+        return recorded
 
     def _require(self, decision_id: str) -> dict:
         decision = self.decisions.get(decision_id)
@@ -777,24 +909,3 @@ class HostBroker:
         }
         assert set(receipt) == set(_RECEIPT_FIELDS), "receipt schema drift"
         return receipt
-
-    def _receipt(
-        self,
-        grant: dict,
-        *,
-        operation: str,
-        arguments: dict,
-        target: str,
-        verified_final_state: object,
-    ) -> dict:
-        return self._effect_receipt(
-            decision_id=grant["decision_id"],
-            revision=grant["revision"],
-            pick_id=grant["pick_id"],
-            operation=operation,
-            argument_digest=grant["argument_digest"],
-            actor=grant["actor"],
-            dedup_id=grant["dedup_id"],
-            target=target,
-            verified_final_state=verified_final_state,
-        )
