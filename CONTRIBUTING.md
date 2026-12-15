@@ -58,3 +58,42 @@ The `--live` harness draws scenarios from
 
 Live runs call a real model and are non-deterministic; the fixtures are the
 deterministic contract.
+
+## Maintenance
+
+### Dependabot
+
+`.github/dependabot.yml` opens at most 3 PRs per ecosystem, one weekly grouped PR for
+`/extensions` (npm) and one for GitHub Actions, titled `build(deps): ...`. Every PR is
+read before it is touched: the diff, plus the upstream release notes for any behaviour
+change. Then one of two outcomes:
+
+- **Merge.** The full local suite and CI are green on Linux and Windows, and the owner
+  approves with the evidence (what was read, which commands ran) in the review body.
+  Squash-merge with a conventional title.
+- **Close.** Leave one standalone comment: the failing command, an excerpt, the root
+  cause, and what would make it mergeable. Prefer adding an `ignore` rule to
+  `dependabot.yml` so it does not return.
+
+`extensions/package-lock.json` only feeds the typecheck, so peer-range drift (pi `*`)
+is acceptable when `tsc --noEmit` and the node extension test pass. There is no
+auto-merge and no auto-approve workflow.
+
+### Tooling paths
+
+Committed: `AGENTS.md`, `.graphifyignore`, `.code-review-graphignore`.
+
+Ignored (see `.gitignore`): `/graphify-out/`, `/.code-review-graph/`, `/.agent-graph/`,
+`/.claude/settings.json*`, `/.claude/CLAUDE.md`, `/.claude/skills/graphify/`,
+`/.agents/`, `/.codex/`, `/.mcp.json`, `/.pi/mcp.json`, `.hermes/`, `.claude/worktrees/`.
+
+Vendored third-party skills and machine-local hook settings are never committed.
+`.claude/skills/tiltrank/` stays self-contained: it is the only skill this repo ships.
+
+### Branches
+
+- Merged head branches are deleted automatically (`delete_branch_on_merge`).
+- A branch with no open PR may be deleted once `git cherry main <branch>` shows every
+  commit merged, or the superseding commit SHA is recorded in the deleting PR or commit
+  message. A squash merge makes `git cherry` show `+`, so the SHA is the evidence there.
+- No long-lived `backup/*` branches. Use a tag if a snapshot is needed.
