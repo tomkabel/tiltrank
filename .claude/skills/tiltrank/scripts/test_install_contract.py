@@ -187,7 +187,11 @@ _YAML_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
 
 
 def _decode_double_quoted(body: str) -> str:
-    """YAML double-quoted escapes (`\\\\`, `\\"`, `\\t`, `\\x41`, `\\u00e9`, ...)."""
+    """YAML double-quoted escapes (`\\\\`, `\\"`, `\\t`, `\\x41`, `\\u00e9`, ...).
+
+    Raises ValueError for an escape that names no character; the config
+    readers treat that as a malformed file.
+    """
     out: list[str] = []
     index = 0
     while index < len(body):
@@ -203,7 +207,13 @@ def _decode_double_quoted(body: str) -> str:
             if len(digits) == width and all(
                 d in "0123456789abcdefABCDEF" for d in digits
             ):
-                out.append(chr(int(digits, 16)))
+                point = int(digits, 16)
+                # `\U00110000` and beyond is not a code point, and a lone
+                # surrogate is not a character YAML can carry: both make the
+                # scalar (and so the file) malformed, never a crash.
+                if point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+                    raise ValueError(f"malformed YAML escape: \\{code}{digits}")
+                out.append(chr(point))
                 index += 2 + width
                 continue
         elif code in _YAML_ESCAPES:
@@ -327,6 +337,15 @@ def _hermes_external_dirs(profile_dir) -> list[str]:
         text = config.read_text(encoding="utf-8")
     except OSError:
         return []
+    try:
+        return _parse_external_dirs(text)
+    except ValueError:
+        # A malformed scalar (an escape past U+10FFFF, say) makes the whole
+        # file malformed: no entries, as the docstring promises.
+        return []
+
+
+def _parse_external_dirs(text: str) -> list[str]:
     dirs: list[str] = []
     in_skills = False
     in_external = False
@@ -1144,13 +1163,18 @@ def test_hermes_comment_marker_inside_quotes_is_part_of_the_path() -> None:
     assert _strip_comment("    - /tmp/a#b") == "    - /tmp/a#b"
     with tempfile.TemporaryDirectory() as tmp:
         home = pathlib.Path(tmp)
-        skills = home / "skills #1"
+        # A non-BMP character in the path: json.dumps must keep it literal
+        # (ensure_ascii=False), since a JSON surrogate-pair escape is not a
+        # YAML escape for one character.
+        skills = home / "skills #1 \U0001f600"
         config = home / ".hermes/config.yaml"
         config.parent.mkdir(parents=True)
         # json.dumps writes a valid YAML double-quoted scalar, escaping the
         # backslashes of a Windows path.
+        quoted = json.dumps(str(skills), ensure_ascii=False)
+        assert "\U0001f600" in quoted
         for text in (
-            f"skills:\n  external_dirs:\n    - {json.dumps(str(skills))}  # quoted\n",
+            f"skills:\n  external_dirs:\n    - {quoted}  # quoted\n",
             f"skills:\n  external_dirs: ['{skills}'] # inline\n",
         ):
             config.write_text(text, "utf-8")
@@ -1196,6 +1220,42 @@ def test_hermes_quoted_paths_decode_like_yaml() -> None:
             config.write_text(text, "utf-8")
             assert diagnose_profile(home, "hermes") == [], text
             assert _loaded_skill_dir(home, "hermes") == skills / "tiltrank", text
+
+
+def test_hermes_out_of_range_escape_is_a_malformed_config() -> None:
+    """An escape naming no character makes the file malformed, not a crash."""
+    for bad in ('"\\U00110000"', '"\\UFFFFFFFF"', '"\\ud800"'):
+        try:
+            _unquote(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{bad} decoded")
+    assert _unquote('"\\U0010FFFF"') == "\U0010ffff"
+    assert _unquote('"\\U0001F600"') == "\U0001f600"
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        skills = home / "skills"
+        _copy_skill(ROOT / ".claude/skills/tiltrank", skills / "tiltrank")
+        config = home / ".hermes/config.yaml"
+        config.parent.mkdir(parents=True)
+        for text in (
+            f"skills:\n  external_dirs:\n    - {json.dumps(str(skills))}\n"
+            '    - "/tmp/x\\U00110000"\n',
+            f"skills:\n  external_dirs: [{json.dumps(str(skills))}, "
+            '"/tmp/x\\U00110000"]\n',
+        ):
+            config.write_text(text, "utf-8")
+            # Both consumers get the promised empty record list.
+            assert _hermes_external_dirs(home) == [], text
+            issues = diagnose_profile(home, "hermes")
+            assert [i["code"] for i in issues] == ["missing_skill"], issues
+            assert _loaded_skill_dir(home, "hermes") is None, text
+        # The same file with a valid escape still resolves.
+        config.write_text(
+            f"skills:\n  external_dirs:\n    - {json.dumps(str(skills))}\n", "utf-8"
+        )
+        assert diagnose_profile(home, "hermes") == []
 
 
 def test_hermes_external_dirs_keep_unexpanded_entries_verbatim() -> None:

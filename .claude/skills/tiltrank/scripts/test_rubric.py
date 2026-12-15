@@ -1776,6 +1776,60 @@ def test_cli_log_records_an_attempted_override_as_its_own_row() -> None:
     )
 
 
+def test_other_text_with_an_unknown_id_is_a_new_candidate() -> None:
+    # Text typed in the Other box goes to the new-candidate workflow even when
+    # a stale or unknown id rides along with it.
+    state = _state(_twins(pick="Gamma", pick_id="stale-id", pick_source="other"))
+    assert state["revised_decision_required"] is True, state
+    assert state["confirmed_pick"] is None
+    assert state["attempted_override"] == "Gamma"
+    assert state["attempted_id"] == "stale-id"
+    verdict = ranked(_twins()["choices"])
+    raises(
+        lambda: _rubric.decision_fields(
+            _twins(pick="Gamma", pick_id="stale-id", pick_source="other"), verdict
+        ),
+        containing="Gamma",
+    )
+    assert not _rubric.is_override_attempt(
+        _twins(pick="Gamma", pick_id="stale-id", pick_source="other"), verdict
+    )
+    # Without Other text the unknown id stays an unconfirmed attempt.
+    for payload in (
+        _twins(pick_id="stale-id"),
+        _twins(pick_id="stale-id", pick_source="other"),
+        _twins(pick="Gamma", pick_id="stale-id"),
+    ):
+        state = _state(payload)
+        assert state["revised_decision_required"] is False, (payload, state)
+        assert state["attempted_id"] == "stale-id" and state["confirmed_pick"] is None
+        assert _rubric.is_override_attempt(payload, verdict), payload
+
+
+def test_cli_malformed_choices_offered_stays_a_validation_error() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        env = {"TILTRANK_LOG_BASE": tmp}
+        for bad in ("id-a", 7, {"id-a": True}):
+            proc = cli(
+                _twins(pick="Beta", choices_offered=bad), "--log", str(log), env=env
+            )
+            assert proc.returncode == 1, proc.stderr
+            assert "Traceback" not in proc.stderr, proc.stderr
+            assert "choices_offered" in proc.stderr, proc.stderr
+        assert not log.exists() or not log.read_text(encoding="utf-8").strip()
+        # A valid rejected choice is still logged as its own row.
+        proc = cli(
+            _twins(pick="Beta", choices_offered=["id-a", "id-b"]),
+            "--log",
+            str(log),
+            env=env,
+        )
+        assert proc.returncode == 1 and "override_attempt row" in proc.stderr
+        rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        assert [r["kind"] for r in rows] == ["override_attempt"], rows
+
+
 def test_log_rows_carry_the_ids_decision_state_resolved_against() -> None:
     supplied = _twins(pick="Alpha", pick_id="id-a")
     generated = {

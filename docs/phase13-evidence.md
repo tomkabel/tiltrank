@@ -56,8 +56,12 @@ Results:
   attacker-controlled `--log` string), the containment base is anchored to that
   log's own directory and the caller's `TILTRANK_LOG_BASE` is restored on every
   path; symlink, suffix and regular-file checks remain in force. `append_log`
-  and `decision_fields` were not changed — the CLI's rejected-payload path still
-  writes nothing and `test_rubric.py` still reports 66 passing tests.
+  and `decision_fields` were not changed. A rejected payload never writes a
+  decision row: when the rejected pick is an attempted override (an excluded
+  or never-offered option, or an unknown id with no Other text), the CLI
+  writes an `override_attempt` row and still exits 1; new free text
+  (including Other text sent with an unknown id), an ambiguous label, a
+  conflicting id/label pair, or a malformed `choices_offered` writes nothing.
 - The pi extension's `multiSelect` branch keeps the exact no-id payload
   `{timedOut: false, picks, other}` and, when options carry ids, adds a `pickIds`
   array aligned with `picks`, one id per selected row (row numbers are the

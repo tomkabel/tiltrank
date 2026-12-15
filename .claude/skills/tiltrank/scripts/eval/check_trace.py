@@ -894,10 +894,12 @@ def _fence_body(text: str) -> str | None:
     """The body of the first ```json block, or None when it never closes.
 
     The closing fence is a line of its own: three backticks inside a JSON
-    string ("label": "use ``` here") do not end the block.
+    string ("label": "use ``` here") do not end the block. A report written
+    with CRLF line endings closes the same way: the trailing carriage return
+    belongs to the line break, not to the fence line.
     """
     after = text.split("```json", 1)[1]
-    match = re.search(r"^[ \t]*```[ \t]*$", after, re.MULTILINE)
+    match = re.search(r"^[ \t]*```[ \t]*\r?$", after, re.MULTILINE)
     return None if match is None else after[: match.start()]
 
 

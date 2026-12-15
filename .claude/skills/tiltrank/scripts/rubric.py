@@ -1516,6 +1516,10 @@ def decision_state(
         if len(by_id) != 1:
             # An opaque id that names no choice is never resolved through text.
             attempted, attempted_id = pick, pick_id
+            if pick_source == "other" and pick is not None:
+                # Text typed in the Other box is a new candidate to score,
+                # whatever stale or unknown id rode along with it.
+                revised = True
         elif pick is None:
             settle(by_id[0], None)
         else:
@@ -1790,6 +1794,20 @@ def is_override_attempt(payload: Mapping[str, object], verdict: Verdict) -> bool
     )
 
 
+def _safe_override_attempt(payload: Mapping[str, object], verdict: Verdict) -> bool:
+    """``is_override_attempt`` for the CLI's error path.
+
+    The payload already failed validation, so the classifier can meet the same
+    malformed input (a non-list ``choices_offered``, say). That input is a
+    validation error, already reported; it is never an override to record,
+    and it must not escape the controlled error path as a traceback.
+    """
+    try:
+        return is_override_attempt(payload, verdict)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def _override_attempt_record(payload: Mapping[str, object], verdict: Verdict) -> dict:
     state = decision_state(payload, verdict)
     if state["attempted_override"] is None and state["attempted_id"] is None:
@@ -1901,7 +1919,11 @@ def main(argv: list[str] | None = None) -> int:
     except (KeyError, TypeError, ValueError) as exc:
         # Named, actionable errors: the agent reads this and corrects its own input.
         print(f"error: {exc}", file=sys.stderr)
-        if args.log and verdict is not None and is_override_attempt(payload, verdict):
+        if (
+            args.log
+            and verdict is not None
+            and _safe_override_attempt(payload, verdict)
+        ):
             # The pick is still rejected (exit 1), but the attempted override
             # is recorded as its own row: the only allowed command writes it.
             try:

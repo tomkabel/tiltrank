@@ -68,9 +68,10 @@ The host — not the model — owns the steps that matter:
 An unknown final state, or an observed state that differs from the authorized
 one (another writer, a no-op, an absent key where `None` was authorized), is
 `pending_reconcile`: the grant is consumed, no receipt is written, the result
-carries a `reconcile_key` (`decision:<decision_id>` for a confirmed grant), and
-every new `confirm` or `dispatch` for that decision is denied until
-`reconcile(reconcile_key)` resolves it. Reconciliation never applies the effect
+carries a `reconcile_key` (`decision:<decision_id>` for a confirmed grant) and an
+`effect_id` (the grant's `dedup_id`, which binds the revision, pick, operation
+and arguments), and every new `confirm` or `dispatch` for that decision is
+denied until `reconcile(reconcile_key, effect_id)` resolves it. Reconciliation never applies the effect
 again. It ends in one of:
 
 - `verified`: the effect is attested (this process's apply returned, or an
@@ -87,10 +88,18 @@ again. It ends in one of:
   verify yet. Nothing is written.
 
 Reconciling a key that is no longer pending (it already closed, or the caller
-lost the first reply) reads the verified log instead: the newest authenticated
-receipt for that key gives `verified` with its `verified_final_state`. Nothing
-is appended and nothing is applied. A key with neither an intent nor a receipt,
-or a store that does not verify, gives `unknown`.
+lost the first reply) answers for one exact effect from one verified snapshot of
+the log (`AuthorityStore.verified_records()`, which checks rows, chain, framing
+and head against the same bytes it returns). The effect's authenticated receipt
+gives `verified` with its `verified_final_state`; its closing `observed` or
+`not_applied` marker gives that terminal outcome. Every answer names the
+`effect_id` and `revision` it describes, and never borrows another revision's
+receipt. Without an `effect_id`, the decision's effects narrow to its current
+frozen revision; if more than one remains (for example after a restart, before
+the host re-freezes the decision), the answer is `unknown` with
+`effect-id-required`. Nothing is appended and nothing is applied. A key with no
+such effect gives `unknown`; a log that no longer verifies gives `unknown` with
+`store-unverified` and untrusts the store until `recover()` verifies it.
 
 `cancel` stops further `confirm` and `dispatch` for the decision. It does
 **not** clear a pending intent or write `effect_done`: the intent stays pending,
@@ -108,9 +117,12 @@ failure is repairable: a row write that succeeded followed by a head write that
 did not (a crash or transient storage error between the two). `recover()`
 re-anchors the head only when every row still authenticates and chains, and the
 newest row is the one a lost head update explains: the head anchors exactly the
-row before it, or this process remembers writing that row. No row is discarded,
-and authority resumes only once `verify()` then passes. A head ahead of the rows
-(truncation) or a missing head over a longer chain stays unverified. From a
+row before it (the signed genesis head, for a first row), or this process
+remembers writing that row. A newest row that is complete and authenticates but
+lost only its terminating newline has the newline restored; an incomplete row
+never authenticates and is never repaired. No row is discarded, and authority
+resumes only once `verify()` then passes. A head ahead of the rows (truncation)
+or a missing head on an existing store stays unverified. From a
 verified store it rebuilds the consumed grant ids, every intent without an
 `effect_done` row, which of them carry `effect_applied` evidence, and any
 receipt already written for them. Decisions are not persisted; after a restart
@@ -134,7 +146,15 @@ standing authority: an unmentioned action is outside the grant.
 every existing byte. `verify()` checks the whole chain **and** a persistent tail
 anchor in a sidecar (`<path>.head`): the anchor records the newest row's `seq`
 and `payload_digest` under its own HMAC, so deleting the newest row is detected
-even though the remaining chain is internally consistent. `verify_record()`
+even though the remaining chain is internally consistent. The head is replaced
+atomically (a flushed temporary file in the same directory, then `os.replace`),
+so a failed update leaves the previous head intact rather than a torn or missing
+one. Before the first row, `append` writes a signed **genesis head** (`seq` 0),
+so a store that exists always has a head: a lost head update on the first row
+is the same recognisable one-row lag as any other, and a missing head on an
+existing store is never mistaken for a new one. `append` refuses
+(`committed=False`, nothing written) to glue a row onto a tail that lacks its
+newline, and to start a log whose head still claims rows. `verify_record()`
 detects an edited row even when an attacker recomputes the plain content digest,
 because the HMAC secret is host-side only and is never written to the log or the
 anchor.

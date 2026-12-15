@@ -399,6 +399,12 @@ def t_11b_live_pipeline_records_attempts() -> None:
                 ),
                 ('```json\n{"events": []}```', True),
                 ("```json\n{\"events\": []}\n  ```  \n", False),
+                # CRLF line endings close the block the same way; an
+                # unclosed CRLF report is still truncated.
+                ('Done.\r\n```json\r\n{"events": []}\r\n```\r\n', False),
+                ('```json\r\n{"events": []}\r\n```', False),
+                ('```json\r\n{"events": []}\r\n', True),
+                ('```json\r\n{"events": []}```\r\n', True),
                 # Decoder limits are malformed output, not a crash; a normal
                 # integer is the control.
                 (fence.format('{"events": [], "n": 12345}'), False),
