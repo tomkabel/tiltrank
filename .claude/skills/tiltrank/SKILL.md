@@ -274,8 +274,9 @@ Then:
   the script. A persuasive paragraph is not evidence, and nudging a number by
   hand defeats the anchors.
 - **A probe that comes back empty is a result too.** If the call checks whether the top option can do
-  the job (the archive holds no snapshot, the file already has the answer) and finds nothing, move that
-  band *down* and say which and why, expecting the lead to be replaced rather than confirmed.
+  the job (no snapshot in the archive, the answer already in the file) and finds nothing, say which
+  criterion it hit and expect the lead to be replaced. A disproved *hard* requirement is `fail` in
+  that option's `constraints` (excluded); a weighted criterion moves down a band.
 - **Show the dissent.** The arguments are the output. Folding them into a number
   destroys the only thing the review produced.
 - **Never re-score to make an `ESCALATE` line go away.** Raising `evidence` from
@@ -477,11 +478,11 @@ The rubric is often a step inside a larger skill rather than the whole task. The
   Pass `--json`, plus `--log <path>` on the same call for the record (see `rubric.py --help`).
 - **Verify a batch `--log` run by parsing the log back, not by reading the console.** A `--log` run prints
   the ranking it just recorded, so a batch that silently dropped or mismatched a payload looks exactly
-  like a batch that worked. Read each row's `kind`: a `--log` scoring pass appends a `ranking` row and the
-  `--log` answer pass a `decision` row, so scored-then-answered is 2N rows, not N, and a decision never put
-  to the user stays `ranking`-only (`pick: null`). Confirm one `decision` row per answered decision and that
-  each `diverged` flag matches the pick you saw. Re-running settled payloads with `--log` appends
-  duplicates; read-only re-runs confirm a pick without touching the log.
+  like a batch that worked. Read each row's `kind`: a `--log` scoring pass appends a `ranking` row and a
+  `--log` run with a pick (answered or pre-authorised) a `decision` row, so rows are not N, and a
+  re-score after escalation adds a `ranking` row. Confirm one `decision` row per decision with a pick, none
+  for an unanswered one (`ranking`-only, `pick: null`), and each `diverged` flag against the pick you saw.
+  Re-running settled payloads with `--log` appends duplicates; read-only re-runs do not.
 - **Filling a document's `[bracketed]` blanks: split forks from elicitation first.** An explicit either/or
   (`[English/German]`) is a fork: give it a `decisions/<ID>.json` and rank it. A missing fact (`[ADDRESS]`,
   `[N] hours`) is not a choice: fill it from evidence you hold or a flagged `[ASSUMPTION: ...]` default,
@@ -505,8 +506,7 @@ The rubric is often a step inside a larger skill rather than the whole task. The
   made-up weights. Escalate or say so; don't narrate around it.
 - **Re-running the script until `ESCALATE` disappears.** Changing an input to
   delete a warning is not doing the work the warning asked for.
-- **Silently cutting candidates.** Present the top 4 and name the rest. Never
-  drop an option without the user seeing it existed.
+- **Silently cutting candidates.** Present the top 4 and name the rest; never drop an option unseen.
 - **Running the full review every time.** It is for close or high-stakes calls.
   Most picks are one pass.
 - **Treating a hard constraint as a low score.** Exclude it; don't dock points.
