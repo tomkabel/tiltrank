@@ -159,9 +159,12 @@ Three rules on *how* to score, which matter as much as the anchors:
    The misfit to recognise on sight is `reversibility` deciding a *sequence*: it
    ranks a reversible wait-and-see option above a dated irreversible obligation
    that has to happen first. Refit it down (`reversibility: 0.1`) and log the
-   refit. A batch run has no question body: pass `weights` with a free-text
-   reason key (the script ignores unknown keys) and carry the sentence into the
-   host workflow's note, or the log line reads as corrupt rather than refitted.
+   refit. The second is a set of read-only actions (fetches, probes, greps):
+   `reversibility` is then a constant that separates nothing, so refit it toward
+   zero (`0.05`). Re-split the rest so the map still sums to 1.0.
+   **Every `weights` value must be a number**: a free-text reason key is rejected
+   (`weight 'reason': expected a number`). Put the reason in the question body,
+   or, for a batch run with none, in the host workflow's own note.
 
 Run it. Resolve the script path from the skill's own directory, not from a guessed install path.
 
@@ -270,6 +273,9 @@ Then:
   change that one sub-score to a different *band*, say which and why, and re-run
   the script. A persuasive paragraph is not evidence, and nudging a number by
   hand defeats the anchors.
+- **A probe that comes back empty is a result too.** If the call checks whether the top option can do
+  the job (the archive holds no snapshot, the file already has the answer) and finds nothing, move that
+  band *down* and say which and why, expecting the lead to be replaced rather than confirmed.
 - **Show the dissent.** The arguments are the output. Folding them into a number
   destroys the only thing the review produced.
 - **Never re-score to make an `ESCALATE` line go away.** Raising `evidence` from
@@ -289,9 +295,8 @@ nothing and costs a prompt per round.
 
 For genuinely large sets (more than ~8) where the user wants a real narrowing
 pass, ask two parallel 4-option questions with "pick any you want to keep", then
-one final question of ≤4. Never auto-advance a candidate by score — that
-replaces the user's choice with your own, using the scores this rubric exists to
-keep honest.
+one final question of ≤4. Never auto-advance a candidate by score: that replaces
+the user's choice with your own.
 
 **How to render it, per harness:**
 
@@ -320,10 +325,9 @@ and the user can pick it through Other. If that addition was the script's top
 pick, `(Recommended)` goes on the highest-ranked candidate of the user's that
 survived, and the question body says your addition ranked above it.
 
-The ask does not repeat the transcript. The question body carries what a Hermes
-or pi user may not see in tool output — the exclusions with the requirement each
-fails, and the `lead rests on` line — and does not restate the band; the
-script's first line already said it. In each option's description:
+The question body carries what a Hermes or pi user may not see in tool output —
+the exclusions with the requirement each fails, and the `lead rests on` line —
+and does not restate the band. In each option's description:
 
 - One clause on the real tradeoff — including the cost, not just the upside.
 - Mark the top option's `label` with `(Recommended)`, per the tool's convention.
@@ -338,16 +342,13 @@ menu is already steering the user:
   case: it names the one rating that would put #2 on top. Quote it; do not
   narrate a steelman of your own.
 - **Disclose self-generated options.** If you wrote the candidate list yourself,
-  say so: *"I wrote these options, so treat my ranking as biased."* You are
-  grading your own homework, and the user should know.
+  say so: *"I wrote these options, so treat my ranking as biased."*
 - **Say when the lead is fragile.** If separation was `marginal` or `fragile`,
-  the question body says so in plain words: *"these two are close enough that my
-  ranking could go either way."*
+  say so in plain words: *"these two are close enough that my ranking could go either way."*
 
-Composed shape (labels/descriptions identical on all harnesses; only the tool
-name and field casing differ). **This is a shape template, not a payload to
-reuse** — labels and descriptions must come from the user's actual candidates
-and your real rubric run:
+Composed shape (identical on all harnesses; only tool name and field casing
+differ). **A shape template, not a payload to reuse** — labels and descriptions
+come from the user's actual candidates and your real rubric run:
 
 ```text
 {question}: "Which approach? Runner-up case: {the line rubric.py prints for
@@ -366,47 +367,41 @@ autonomous runs. The skill must handle it without inventing a user decision.
 - **Default (interactive or unknown): block and surface.** Present the ranking,
   the band, the runner-up case, and *that you are waiting for a choice* in the
   final message. Proceeding with the recommendation is acting on the user's
-  behalf without their input — exactly the "deciding for the user and reporting
-  the decision" anti-pattern. Do not re-ask; do not proceed. The turn ends with
+  behalf without their input. Do not re-ask; do not proceed. The turn ends with
   the ask open.
 - **Exception (explicitly autonomous mode only): proceed, flagged.** When the
   run is explicitly non-interactive (headless eval, cron, `--oneshot` with no
   ask capability, or the user pre-authorised "pick on timeout"), proceed with
-  the recommended option, state plainly in the output that no user answer
-  existed and the recommendation acted alone, and log it honestly:
-  pass `"timed_out": true` with `"pick": null` to the `--log` run. The decision
-  log then distinguishes *asked-and-never-answered* from *never asked* — pick
-  `null` + `timed_out` true is a closed decision record; a plain null-pick
-  ranking is an open one.
+  the recommended option, state plainly that no user answer existed and the
+  recommendation acted alone, and pass `"timed_out": true` with `"pick": null`
+  to the `--log` run. That null pick + `timed_out` is a closed decision record;
+  a plain null-pick ranking is an open one.
 - **Never** silently treat a timeout as consent, and never log a timeout under
   `pick: <some option>` — that fabricates a user decision that never happened.
 - **A standing pre-authorisation is an answer, not a timeout.** When the user has
   told you to decide by rubric *without them* for the run, do not stage an ask you
   already know is answered and do not log `pick: null` for it. Log the pick with
-  `escalated` as the script reported it and `"timed_out": false`, say in the output
-  that no user answer existed, and still show the ranking so the user can override.
-  An interactive user who says "use tiltrank for all decisions" is choosing the
+  `escalated` as the script reported it and `"timed_out": false`, say that no user
+  answer existed, and still show the ranking so the user can override. An
+  interactive user who says "use tiltrank for all decisions" is choosing the
   mechanism, not waiving the ask: run the rubric, escalate if the script says so,
-  and stage the form. The three log states must stay distinguishable: answered
-  (pick copied verbatim from the ask), pre-authorised (pick recorded, no answer
-  existed), expired (`"pick": null` with `"timed_out": true`).
+  and stage the form. Keep three log states distinguishable: answered, pre-authorised
+  (pick recorded, no answer existed), expired (`"pick": null`, `"timed_out": true`).
 - **Pre-authorisation does not waive escalation.** If the script printed
-  `ESCALATE`, run the falsifying probe anyway; "the user said stop asking" is not
-  evidence. Record the probe in the host workflow's log.
+  `ESCALATE`, run the falsifying probe anyway and record it in the host workflow's log.
 - **Run the script in its own turn, before you compose the ask.** The question body
-  must carry the steelman and the fragility wording, and none of them exist
-  until the rubric returns. Batched into one turn, the ask gets composed blind and the
-  numbers leak back in as adjectives.
+  must carry the steelman and the fragility wording, which do not exist until the
+  rubric returns. Batched into one turn, the ask is composed blind and the numbers
+  leak back in as adjectives.
 - **A form's timeout does not void the answers it already collected.** Act on the
   answered items normally and treat only the unanswered ones as open.
 - **An open-ended question has no default to fall back on.** A choice-less question is
-  elicitation: the answer exists only in the user's head. A timeout there leaves it
-  *unanswerable*, so never substitute a plausible answer — either hold it open, or draft
-  from evidence you already have and tag the draft `[ASSUMPTION: …]` with what would
-  settle it. Never log it as a pick.
+  elicitation: never substitute a plausible answer on timeout. Hold it open, or draft
+  from evidence you hold and tag it `[ASSUMPTION: …]` with what would settle it.
+  Never log it as a pick.
 - **One decision per form when the user is time-boxed; batch independent ones when
   they are present.** An expired form takes every question in it down together. Keep
-  open elicitation in its own optional question, and dependent decisions apart.
+  open elicitation and dependent decisions in separate questions.
 
 ### 5. Act on the answer, and record it
 
@@ -431,11 +426,18 @@ autonomous runs. The skill must handle it without inventing a user decision.
 
 ```bash
 python3 <skill-dir>/scripts/rubric.py --log <<'JSON'
-{"pick": "Option B", "escalated": false, "choices": [ ...the same choices... ]}
+{"pick": "Option B", "escalated": false, "timed_out": false,
+ "question": "{the user's question, verbatim}",
+ "requirements": [ ...the same requirements... ],
+ "weights": { ...the same map... },
+ "choices": [ ...the same choices... ]}
 JSON
 ```
 
-  This appends one JSONL line to `.decisions.log`: the question, the requirements,
+  Send the whole payload you scored: the log run re-validates it, so a payload
+  of only `pick` and `choices` is rejected (`constraints name no hard requirement`,
+  or a fit-versus-soft-requirement error), an error about scoring, not about the
+  missing fields. This appends one JSONL line to `.decisions.log`: the question, the requirements,
   the weights, every level, the verdict, the `lead rests on` line, whether review
   ran, the user's pick, and whether it diverged. Run it from the artifact's own
   folder so the record sits beside what it decided. The path must stay inside the
@@ -444,64 +446,63 @@ JSON
   tamper-evident ledger. Do not hand-edit it.
 - **Pass the pick label verbatim.** `diverged` compares the sanitised `pick` against
   the recommended label, so a paraphrase records an override that never happened.
-  Copy the label as the ask rendered it. A *synthesis* of two options is not a
-  paraphrase of either: add the hybrid to the payload as its own labelled option
-  and re-run before logging. The script strips the ask's own `(Recommended)`
-  marker, rejects a `pick` that matches no label, and rejects a `timed_out` or
-  `escalated` that is not a JSON boolean.
-- **A wrong line stays in the file.** Record the correction in the host workflow's own log
-  (its memlog or tracker), naming the line it corrects. Do not edit the line.
+  A *synthesis* of two options is not a paraphrase of either: add the hybrid to the
+  payload as its own labelled option and re-run before logging. The script strips
+  the ask's own `(Recommended)` marker, rejects a `pick` that matches no label, and
+  rejects a `timed_out` or `escalated` that is not a JSON boolean.
+- **A wrong line stays in the file.** Record the correction in the host workflow's own log,
+  naming the line it corrects. Do not edit the line.
 
 #### Hosted inside another workflow (a build, a PRD run, a plan execution)
 
-The rubric is often a step inside a larger skill rather than the whole task. Two rules:
+The rubric is often a step inside a larger skill rather than the whole task. The rules:
 
 - **A standing request to decide by rubric means EVERY branch, not only the big ones.** When the
   user has asked for scored decisions for the run ("use tiltrank whenever you need to decide"), run
-  the script for each fork — including option sets you authored yourself, where you must also
-  disclose that authorship in the question body. Choosing the small forks yourself "to keep moving"
-  is the behaviour the request exists to stop.
+  the script for each fork — including option sets you authored yourself, disclosing that authorship
+  in the question body. Choosing the small forks yourself "to keep moving" is what the request stops.
 - **Log in two places, and do not let one substitute for the other.** `.decisions.log` beside the
   artifact is the ranking record; the host workflow's own decision log (its memlog, plan file or
-  tracker) is the run's audit trail. An artifact folder that is dropped or renamed takes
-  `.decisions.log` with it, and a host log without the pick cannot show whether the recommendation
-  was overridden. The timeout rules above still apply unchanged — a host workflow's cadence is never
-  a reason to skip escalation or to record a pick that never happened.
+  tracker) is the run's audit trail. A dropped artifact folder takes `.decisions.log` with it, and a
+  host log without the pick cannot show an override. The timeout rules above still apply: a host
+  workflow's cadence is never a reason to skip escalation or to record a pick that never happened.
 - **A batch over an existing question list: persist one payload per decision.** When the host workflow has
   already produced the questions (a gap list, a decision register, a review's open items), write each
   option set to `decisions/<ID>.json` beside the artifact and **render the ask from those labels
   verbatim**. If you re-word an option while composing the question, write the new wording back into the
-  payload and re-run before logging: the pick is matched against the payload's own text, so a paraphrase
-  records a divergence the user never made and silently corrupts the one field that later says whether the
-  rankings were any good. One file per decision also lets a later session re-score, audit or extend an
-  option set it never saw.
+  payload and re-run before logging: a paraphrase records a divergence the user never made. One file per
+  decision also lets a later session re-score or audit an option set it never saw.
 - **Script a batch with `--json`; the default output is a table for a human reader.** A driver that
-  pipes stdout into a JSON parser dies on `Extra data` at the first character of the ranking, and the
-  failure looks like a broken payload rather than a missing flag. Pass `--json`, plus `--log <path>` on
-  the same call when you also want the record. Both flags appear in `rubric.py --help` and neither is
-  discoverable from the payload contract.
+  pipes stdout into a JSON parser dies on `Extra data` and the failure looks like a broken payload.
+  Pass `--json`, plus `--log <path>` on the same call for the record (see `rubric.py --help`).
 - **Verify a batch `--log` run by parsing the log back, not by reading the console.** A `--log` run prints
   the ranking it just recorded, so a batch that silently dropped or mismatched a payload looks exactly
-  like a batch that worked. Count the lines, confirm one per decision, and check the `diverged` flags
-  against the picks you actually saw — the log is the record and the console is not.
+  like a batch that worked. Read each row's `kind`: a `--log` scoring pass appends a `ranking` row and the
+  `--log` answer pass a `decision` row, so scored-then-answered is 2N rows, not N, and a decision never put
+  to the user stays `ranking`-only (`pick: null`). Confirm one `decision` row per answered decision and that
+  each `diverged` flag matches the pick you saw. Re-running settled payloads with `--log` appends
+  duplicates; read-only re-runs confirm a pick without touching the log.
+- **Filling a document's `[bracketed]` blanks: split forks from elicitation first.** An explicit either/or
+  (`[English/German]`) is a fork: give it a `decisions/<ID>.json` and rank it. A missing fact (`[ADDRESS]`,
+  `[N] hours`) is not a choice: fill it from evidence you hold or a flagged `[ASSUMPTION: ...]` default,
+  never two invented options to make the script return a pick.
 - **A fork whose real discriminator is unstated user intent comes back `Undetermined`.** That is
   the clarify round in step 1, not a reason to author a requirement: the eval checks every quote
   against the transcript. One clarifying question plus one scored question beats three re-rankings.
 - **Re-framing is escalation only when new evidence changed the option set.** Re-labelling the same
   candidates and re-running the script is the ESCALATE-removal anti-pattern wearing a different hat.
   The productive move is a probe that could kill the top option — read the governing decision doc,
-  grep the sibling repo for the artefact the option assumes, check whether a platform already has
-  one. In practice that probe is what changes the option set; more rubric runs never do.
+  grep the sibling repo for the artefact the option assumes. That probe changes the option set;
+  more rubric runs never do.
 
 ## Anti-Patterns
 
 - **Showing any score number.** The total is a utility score. "82% confidence"
-  is a category error wearing a decimal point, and `82/100` is the same error
-  with the symbol filed off. Users anchor hard on both.
+  and `82/100` are the same category error; users anchor hard on both.
 - **Guessing a middle band to avoid `null`.** `null` is the honest answer and it
   is priced correctly. A fabricated `60` is worse than an admitted gap.
-- **Talking past a `fragile` separation.** It means the recommendation is an
-  artifact of made-up weights. Escalate or say so; don't narrate around it.
+- **Talking past a `fragile` separation.** The recommendation is an artifact of
+  made-up weights. Escalate or say so; don't narrate around it.
 - **Re-running the script until `ESCALATE` disappears.** Changing an input to
   delete a warning is not doing the work the warning asked for.
 - **Silently cutting candidates.** Present the top 4 and name the rest. Never
@@ -511,8 +512,7 @@ The rubric is often a step inside a larger skill rather than the whole task. Two
 - **Treating a hard constraint as a low score.** Exclude it; don't dock points.
 - **Inventing a requirement to get past `Undetermined`.** A `quote` that is not
   in the transcript is the demo's `fit 90` with a paper trail.
-- **Deciding for the user and reporting the decision**, when operator input was
-  the whole point.
+- **Deciding for the user and reporting the decision**, when operator input was the whole point.
 - **Adding personas to buy confidence.** Four voices from one model is one
   opinion. If you need more certainty, go get evidence.
 - Reading `ESCALATE — not-separable` and deciding the gap is "fine" so you skip escalation. The stability resampling already answered whether the gap is fine — if it says escalate, you escalate.
@@ -532,8 +532,8 @@ python3 <skill-dir>/scripts/eval/check_trace.py --live --driver claude|hermes|pi
 the composed ask (self-reported: no harness exposes its ask tool headlessly), and
 fails a trace on every rule in its `RULES` table — each one quotes the sentence
 in this file that states it. `--benchmark` grades runs against a held-out key.
-Two rules here are operator guidance and not machine-checked: one decision per
-form, and the `[ASSUMPTION]` tag.
+Operator guidance, not machine-checked: one decision per form, the `[ASSUMPTION]`
+tag, and the rules for hosting the rubric inside another workflow.
 
 ## Related Skills
 
