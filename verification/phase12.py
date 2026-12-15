@@ -2105,13 +2105,22 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
         assert store.verify() is True, "a new, empty store with no head verifies"
         head_path = store.head_path
         real_read_text = _pathlib.Path.read_text
+        real_lstat = host_broker.os.lstat
 
         def read_text(self, *a, **k):
             if self == head_path:
                 raise OSError(_errno.EIO, "injected: head unreadable")
             return real_read_text(self, *a, **k)
 
+        def lstat(path, *a, **k):
+            # The head is probed with lstat before it is opened; EIO there
+            # (a metadata error) is unreadable too, never absence.
+            if Path(path) == head_path:
+                raise OSError(_errno.EIO, "injected: head metadata unreadable")
+            return real_lstat(path, *a, **k)
+
         _pathlib.Path.read_text = read_text
+        host_broker.os.lstat = lstat
         try:
             assert store.verify() is False, "EIO on the head is not absence"
             broker = HostBroker(store, MockObserver({}))
@@ -2124,6 +2133,7 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
             assert not head_path.exists() and not store.path.exists()
         finally:
             _pathlib.Path.read_text = real_read_text
+            host_broker.os.lstat = real_lstat
         assert HostBroker(store, MockObserver({})).store_ok is True
 
         # 2. repair_head: a failure to open the log is retryable, not a sync
@@ -2215,34 +2225,50 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
         # this process can repair.
         assert store.repair_head() is True and store.verify() is True
 
-        # 4. File symlinks: a symlinked log or head is never verified or written.
+        # 4. File symlinks, one file at a time: only the log is a link, then
+        # only the head. The other file is a regular copy whose content matches
+        # its counterpart, so the refusal can only be the symlink. A control
+        # directory with both files as regular copies verifies.
         real_dir = td / "real"
         real_dir.mkdir()
         target = AuthorityStore(real_dir / "receipts.log", secret=secret)
         target.append({"kind": "event", "event": "note", "dedup_id": "a"})
-        link_dir = td / "links"
-        link_dir.mkdir()
-        try:
-            (link_dir / "receipts.log").symlink_to(real_dir / "receipts.log")
-            (link_dir / "receipts.log.head").symlink_to(real_dir / "receipts.log.head")
+        names = ("receipts.log", "receipts.log.head")
+        control = td / "copies"
+        control.mkdir()
+        for name in names:
+            (control / name).write_bytes((real_dir / name).read_bytes())
+        assert AuthorityStore(control / "receipts.log", secret=secret).verify()
+        linked = False
+        for link_name in names:
+            other = names[1] if link_name == names[0] else names[0]
+            link_dir = td / f"link-{link_name}"
+            link_dir.mkdir()
+            (link_dir / other).write_bytes((real_dir / other).read_bytes())
+            try:
+                (link_dir / link_name).symlink_to(real_dir / link_name)
+            except (OSError, NotImplementedError):
+                continue  # e.g. Windows without the symlink privilege
             linked = True
-        except (OSError, NotImplementedError):
-            linked = False  # e.g. Windows without the symlink privilege
-        if linked:
             aliased = AuthorityStore(link_dir / "receipts.log", secret=secret)
-            assert aliased.verify() is False, "a symlinked log is not verified"
+            assert aliased.verify() is False, f"symlinked {link_name} verified"
+            assert aliased.snapshot() == (None, True), link_name
             log_bytes = (real_dir / "receipts.log").read_bytes()
             head_bytes = (real_dir / "receipts.log.head").read_bytes()
+            other_bytes = (link_dir / other).read_bytes()
             try:
                 aliased.append({"kind": "event", "event": "note", "dedup_id": "b"})
-                raise AssertionError("append through a symlinked log")
+                raise AssertionError(f"append through a symlinked {link_name}")
             except StoreAppendError as exc:
-                assert exc.committed is False
+                assert exc.committed is False and exc.unverified is True
             assert aliased.repair_head() is False
-            assert (link_dir / "receipts.log.head").is_symlink(), "link not replaced"
+            assert (link_dir / link_name).is_symlink(), "link not replaced"
+            assert not (link_dir / other).is_symlink()
+            assert (link_dir / other).read_bytes() == other_bytes
             assert (real_dir / "receipts.log").read_bytes() == log_bytes
             assert (real_dir / "receipts.log.head").read_bytes() == head_bytes
             assert target.verify() is True
+        if linked:
             # A directory alias still names the same, real entries.
             dir_alias = td / "dir-alias"
             try:
@@ -2257,8 +2283,119 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
                 assert target.verify() is True and len(target.records()) == 2
 
 
+def t_12b_publication_lock_and_fifo_links():
+    """Round 10: a head publication (mark, rename, directory sync) holds the
+    store directory's lock, so a concurrent repair cannot clear the mark
+    before the rename and a concurrent verify cannot report verified before
+    the sync; a symlinked FIFO log is refused without being opened."""
+    import os as _os
+    import threading as _threading
+
+    import host_broker
+    from host_broker import AuthorityStore, StoreAppendError
+
+    secret = b"host-only-secret-key"
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(_os.path.realpath(td))
+
+        # 1. Ordering inside one process: other threads are held off for the
+        # whole publication, then see the finished, synced head.
+        root = td / "lock"
+        writer = AuthorityStore(root / "receipts.log", secret=secret)
+        writer.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        repairer = AuthorityStore(root / "receipts.log", secret=secret)
+        reader = AuthorityStore(root / "receipts.log", secret=secret)
+        results: dict[str, object] = {}
+        window: list[object] = []
+        real_replace = host_broker.os.replace
+
+        def call(name, fn):
+            results[name] = fn()
+
+        def replace_with_contenders(src, dst):
+            threads = [
+                _threading.Thread(
+                    target=call, args=("repair", repairer.repair_head), daemon=True
+                ),
+                _threading.Thread(
+                    target=call, args=("verify", reader.verify), daemon=True
+                ),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(0.3)
+            # Before the rename: both contenders are still waiting, so the
+            # repair's directory sync has not cleared the writer's mark.
+            window.append([t.is_alive() for t in threads])
+            window.append(host_broker._LEDGER.entries_pending(root))
+            window.append(dict(results))
+            replace_with_contenders.threads = threads
+            return real_replace(src, dst)
+
+        host_broker.os.replace = replace_with_contenders
+        try:
+            writer.append({"kind": "event", "event": "note", "dedup_id": "b"})
+        finally:
+            host_broker.os.replace = real_replace
+        for thread in replace_with_contenders.threads:
+            thread.join(10)
+            assert not thread.is_alive(), "a contender never got the lock"
+        assert window == [[True, True], True, {}], window
+        # After the publication completed: the head they verify is the
+        # synced one, naming the newest row.
+        assert results == {"repair": True, "verify": True}, results
+        assert not host_broker._LEDGER.entries_pending(root)
+        assert reader.verified_records()[-1]["dedup_id"] == "b"
+
+        # 2. A symlinked FIFO log (or head) is refused before it is opened:
+        # nothing blocks waiting for a writer that never comes.
+        if not hasattr(_os, "mkfifo"):
+            return
+        for link_name in ("receipts.log", "receipts.log.head"):
+            fifo_dir = td / f"fifo-{link_name}"
+            fifo_dir.mkdir()
+            fifo = td / f"pipe-{link_name}"
+            _os.mkfifo(fifo)
+            try:
+                (fifo_dir / link_name).symlink_to(fifo)
+            except (OSError, NotImplementedError):
+                continue
+            store = AuthorityStore(fifo_dir / "receipts.log", secret=secret)
+            outcome: dict[str, object] = {}
+
+            def exercise():
+                outcome["verify"] = store.verify()
+                outcome["snapshot"] = store.snapshot()
+                outcome["records"] = store.records()
+                outcome["repair"] = store.repair_head()
+                try:
+                    store.append({"kind": "event", "event": "note", "dedup_id": "x"})
+                    outcome["append"] = "written"
+                except StoreAppendError as exc:
+                    outcome["append"] = (exc.committed, exc.unverified)
+
+            worker = _threading.Thread(target=exercise, daemon=True)
+            worker.start()
+            worker.join(10)
+            if worker.is_alive():
+                # Unblock the stuck open before failing, so the run can exit.
+                fd = _os.open(fifo, _os.O_WRONLY | _os.O_NONBLOCK)
+                _os.close(fd)
+                raise AssertionError(f"a symlinked FIFO {link_name} blocked")
+            assert outcome == {
+                "verify": False,
+                "snapshot": (None, True),
+                "records": [],
+                "repair": False,
+                "append": (False, True),
+            }, (link_name, outcome)
+            assert (fifo_dir / link_name).is_symlink()
+
+
 def run() -> int:
     checks = [
+        ("12b publication lock + FIFO links", t_12b_publication_lock_and_fifo_links),
         ("12b head absence, publication, symlinks",
          t_12b_head_absence_publication_and_symlinks),
         ("12b one durability ledger", t_12b_one_durability_ledger),

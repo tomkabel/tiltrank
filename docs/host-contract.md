@@ -224,7 +224,21 @@ themselves must not be symlinks: a rename over a symlinked head replaces the
 link, not its target, and a sync of the store directory does not cover the
 target's entry. A store whose log or head is a symlink is never verified,
 `append()` refuses it (`committed=False`), `repair_head()` declines it, and no
-head is ever renamed over one.
+head is ever renamed over one. The check is made with `lstat` before either
+file is opened, and anything that is not a regular file is unreadable, so a
+log or head that links to a FIFO (or is one) never blocks a read.
+
+**Ordering inside one process.** Every store on the same symlink-resolved
+directory shares one re-entrant lock. A head publication holds it from the
+moment the directory is marked unpublished, through the `os.replace`, to the
+directory sync that clears the mark; `append()` and `repair_head()` hold it
+for their whole run; and every snapshot reads the head first and consults the
+ledger after, under the same lock. So no thread sees a renamed head before
+its sync, and no repair's directory sync can clear a mark a writer set before
+its rename. **Ordering across processes is out of scope**: the lock is
+in-process only, and two processes writing one store concurrently are not
+supported (the chain and head checks detect the result, they do not prevent
+it).
 
 What this process knows is not durable lives in **one process-wide durability
 ledger**, keyed by the symlink-resolved path (so a store opened through an

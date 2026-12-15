@@ -35,6 +35,8 @@ import json
 import math
 import os
 import secrets
+import stat
+import threading
 from pathlib import Path
 
 GENESIS = "genesis"
@@ -220,12 +222,29 @@ class _DurabilityLedger:
       may not survive a crash. Snapshots there verify again only after a later
       directory sync succeeds (``entries_synced``). Directory syncs are
       retried, exactly as for ``dirs``; row data is not (``rows``).
+
+    ``lock(directory)`` is one re-entrant lock per resolved store directory.
+    Every store on that directory holds it across an append, a repair, a head
+    publication (mark, rename, directory sync) and a snapshot (head read and
+    ledger check), so within a process no reader sees a renamed head between
+    its rename and its sync, and no repair's sync clears a mark a concurrent
+    writer set before its rename. Ordering across processes is out of scope.
     """
 
     def __init__(self) -> None:
         self.dirs: set[str] = set()
         self._rows: dict[str, set[str]] = {}
         self._entries: set[str] = set()
+        self._locks: dict[str, threading.RLock] = {}
+        self._guard = threading.Lock()
+
+    def lock(self, directory: Path) -> threading.RLock:
+        key = _path_key(directory)
+        with self._guard:
+            found = self._locks.get(key)
+            if found is None:
+                found = self._locks[key] = threading.RLock()
+            return found
 
     def rows(self, log: Path) -> set[str]:
         return self._rows.setdefault(_path_key(log), set())
@@ -351,6 +370,25 @@ class AuthorityStore:
         store does not sync, so nothing about their durability is known."""
         return os.path.islink(self.path) or os.path.islink(self.head_path)
 
+    def _lock(self) -> threading.RLock:
+        return _LEDGER.lock(self.path.parent)
+
+    @staticmethod
+    def _open_target(path: Path) -> bool:
+        """False when ``path`` is absent; True for a regular file. Raises
+        OSError for a symlink or any other file type, checked with ``lstat``
+        before anything opens it, so a symlink to a FIFO (or a FIFO itself)
+        can never block a read."""
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(mode):
+            raise OSError(errno.ELOOP, "refusing to open a symlink", str(path))
+        if not stat.S_ISREG(mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        return True
+
     @property
     def _unsynced(self) -> set[str]:
         """Payload digests of rows whose write or fsync failed in this
@@ -417,22 +455,26 @@ class AuthorityStore:
         # this process can verify the new head in the window between the
         # rename and the sync. If the rename itself fails, the predecessor head
         # is untouched (os.replace is atomic), so the mark is withdrawn unless
-        # it was already there from an earlier unsynced rename.
-        already = _LEDGER.entries_pending(self.path.parent)
-        _LEDGER.entries_unsynced(self.path.parent)
-        try:
-            os.replace(tmp, self.head_path)
-        except BaseException:
-            if not already:
-                _LEDGER.entries_synced(self.path.parent)
+        # it was already there from an earlier unsynced rename. The store
+        # directory's lock is held from the mark to the sync, so a concurrent
+        # repair's directory sync cannot clear the mark before the rename, and
+        # a concurrent snapshot cannot read the new head before its sync.
+        with self._lock():
+            already = _LEDGER.entries_pending(self.path.parent)
+            _LEDGER.entries_unsynced(self.path.parent)
             try:
-                tmp.unlink()
-            except OSError:
-                pass
-            raise
-        # Clears the mark only when the sync succeeds; a failure leaves it,
-        # and only repair_head() (via recover/reconcile) retries the sync.
-        self._sync_entries()
+                os.replace(tmp, self.head_path)
+            except BaseException:
+                if not already:
+                    _LEDGER.entries_synced(self.path.parent)
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise
+            # Clears the mark only when the sync succeeds; a failure leaves
+            # it, and only repair_head() (via recover/reconcile) retries it.
+            self._sync_entries()
 
     def _read_head(self) -> dict | None:
         """The signed head, or None when absent, unreadable or forged."""
@@ -453,6 +495,8 @@ class AuthorityStore:
         is the same recognisable one-row lag as any later one.
         """
         try:
+            if not self._open_target(self.head_path):
+                return "absent", None
             raw = self.head_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return "absent", None
@@ -493,8 +537,9 @@ class AuthorityStore:
 
     def _read_text(self) -> str:
         """The whole log. Raises OSError or UnicodeDecodeError when unreadable;
-        every caller that answers from the log treats that as unverified."""
-        if not self.path.exists():
+        every caller that answers from the log treats that as unverified.
+        A symlinked or non-regular log raises before it is opened."""
+        if not self._open_target(self.path):
             return ""
         return self.path.read_text(encoding="utf-8")
 
@@ -545,14 +590,28 @@ class AuthorityStore:
         Ordering is durable: the row is flushed and fsynced (and, for a new
         log, its directory entry synced) before the head that names it is
         published, and the head's own rename is synced in its directory.
+
+        A symlinked log or head is refused (``committed=False``,
+        ``unverified=True``) before either is opened, so a link to a FIFO
+        cannot block. The store directory's lock is held for the whole append.
         """
         if not isinstance(event, dict):
             raise ValueError(f"event must be an object, got {event!r}")
+        if self._file_symlinks():
+            raise StoreAppendError(
+                "append refused: log or head is a symlink",
+                committed=False,
+                unverified=True,
+            )
+        with self._lock():
+            return self._append_locked(event)
+
+    def _append_locked(self, event: dict) -> dict:
         try:
             body = {
                 k: v for k, v in event.items() if k not in ("payload_digest", "mac")
             }
-            created = not self.path.exists()
+            created = not self._open_target(self.path)
             text = self._read_text()
         except Exception as exc:  # noqa: BLE001 - unreadable: nothing was learned
             raise StoreAppendError(
@@ -710,24 +769,33 @@ class AuthorityStore:
         ``readable`` is False when the log could not be read or decoded (an
         I/O error, invalid UTF-8): the store is unverified for this read, but
         nothing about its contents was learned, so callers need not treat it
-        as tampering.
+        as tampering. A symlinked log or head is never opened and never
+        verified (``(None, True)``, as before).
         """
-        text = self._try_read_text()
-        if text is None:
-            return None, False
-        return self._verified_of(text), True
+        if self._file_symlinks():
+            return None, True
+        with self._lock():
+            text = self._try_read_text()
+            if text is None:
+                return None, False
+            return self._verified_of(text), True
 
     def _verified_of(self, text: str) -> list[dict] | None:
         chain = self._chain_of(self._split(text))
         if chain is None or not self._framed(text):
             return None
-        # The one place durability knowledge is consulted: every verify,
-        # append, repair, recover and closed lookup reads this snapshot.
-        if _LEDGER.blocks(self.path, chain):
-            return None
         if self._file_symlinks():
             return None
-        status, head = self._head_status()
+        with self._lock():
+            # The head is read first and the ledger consulted after, both
+            # under the store directory's lock that a head publication holds
+            # from its mark to its sync: a head this read saw is one whose
+            # publication had either completed or is still marked pending.
+            status, head = self._head_status()
+            # The one place durability knowledge is consulted: every verify,
+            # append, repair, recover and closed lookup reads this snapshot.
+            if _LEDGER.blocks(self.path, chain):
+                return None
         if not chain:
             # An empty store verifies with a head confirmed absent (a new
             # store), or with its genesis head. An unreadable head is not
@@ -790,8 +858,18 @@ class AuthorityStore:
         anchored; a failure seen by a process that has since exited cannot be
         detected, which is why a failed row fsync raises and leaves the head
         untouched instead of trusting a retry.
+
+        A symlinked log or head is declined before either is opened. The
+        store directory's lock is held for the whole repair, so its directory
+        sync cannot clear a publication mark a writer set before its rename.
         Returns ``verify()``.
         """
+        if self._file_symlinks():
+            return False
+        with self._lock():
+            return self._repair_head_locked()
+
+    def _repair_head_locked(self) -> bool:
         if self.verify():
             return True
         text = self._try_read_text()
