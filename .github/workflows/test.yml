@@ -43,6 +43,19 @@ jobs:
       - name: protocol assertions (offline fixtures)
         run: python3 .claude/skills/tiltrank/scripts/eval/check_trace.py
 
+      - name: phase 11 measurement verifier
+        run: python3 verification/phase11.py
+      - name: phase 12 host/evidence/isolated verifier
+        run: python3 verification/phase12.py
+      - name: phase 13 decision/adapter/install verifier
+        run: python3 verification/phase13.py
+      - name: phase 14 sensitivity/preference verifier
+        run: python3 verification/phase14.py
+      - name: phase 15 calibration/study verifier
+        run: python3 verification/phase15.py
+      - name: phase 16 qualification/release verifier
+        run: python3 verification/phase16.py
+
       - name: install contract
         run: python3 .claude/skills/tiltrank/scripts/test_install_contract.py
 
@@ -96,6 +109,18 @@ jobs:
         run: python .claude/skills/tiltrank/scripts/test_rubric.py
       - name: protocol assertions (offline fixtures)
         run: python .claude/skills/tiltrank/scripts/eval/check_trace.py
+      - name: phase 11 measurement verifier
+        run: python verification/phase11.py
+      - name: phase 12 host/evidence/isolated verifier
+        run: python verification/phase12.py
+      - name: phase 13 decision/adapter/install verifier
+        run: python verification/phase13.py
+      - name: phase 14 sensitivity/preference verifier
+        run: python verification/phase14.py
+      - name: phase 15 calibration/study verifier
+        run: python verification/phase15.py
+      - name: phase 16 qualification/release verifier
+        run: python verification/phase16.py
       - name: install contract
         run: python .claude/skills/tiltrank/scripts/test_install_contract.py
       - name: skill contract (SKILL.md wording vs checker rules)
@@ -136,6 +161,8 @@ jobs:
         run: cd extensions && npm ci && npx tsc --noEmit
       - name: extension tests (incl. sanitiser parity with rubric.py)
         run: node --experimental-strip-types --test --test-force-exit extensions/tiltrank.test.ts
+      - name: phase 13 pi adapter verifier
+        run: node --experimental-strip-types verification/phase13_pi.mjs
       # A real pi loads the package offline in a throwaway HOME, with no model
       # call: startup is clean, and /panel, the tiltrank tool and the skill
       # each load exactly once. REQUIRE_PI turns "pi not on PATH" into a failure.
