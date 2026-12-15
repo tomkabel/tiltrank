@@ -323,26 +323,42 @@ def _expand_home(entry: str) -> str:
     return entry
 
 
+class HermesConfigError(ValueError):
+    """`~/.hermes/config.yaml` exists but cannot be read as the documented shape.
+
+    Carries the config path and the parse or read error, so a diagnosis can
+    say what is wrong with the file instead of reporting a missing skill.
+    """
+
+    def __init__(self, path: pathlib.Path, detail: str) -> None:
+        super().__init__(f"{path}: {detail}")
+        self.path = path
+        self.detail = detail
+
+
 def _hermes_external_dirs(profile_dir) -> list[str]:
     """Read `skills.external_dirs` out of config.yaml without a yaml dependency.
 
     Only the documented block shape is modelled: a top-level `skills:` key, an
     `external_dirs:` child, then `- <path>` items (or an inline `[a, b]` list).
-    A malformed file yields no entries, which the caller reports as missing.
+    No config file means no entries. A file that exists but cannot be read or
+    decoded (an escape past U+10FFFF, a lone surrogate, unreadable bytes)
+    raises :class:`HermesConfigError` with the parse error kept: that is a
+    broken configuration to fix, not a skill that is merely missing.
     """
     config = pathlib.Path(profile_dir) / ".hermes" / "config.yaml"
     if not config.is_file():
         return []
     try:
         text = config.read_text(encoding="utf-8")
-    except OSError:
-        return []
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HermesConfigError(config, f"cannot be read: {exc}") from exc
     try:
         return _parse_external_dirs(text)
-    except ValueError:
-        # A malformed scalar (an escape past U+10FFFF, say) makes the whole
-        # file malformed: no entries, as the docstring promises.
-        return []
+    except ValueError as exc:
+        raise HermesConfigError(
+            config, f"malformed skills.external_dirs: {exc}"
+        ) from exc
 
 
 def _parse_external_dirs(text: str) -> list[str]:
@@ -494,7 +510,23 @@ def diagnose_profile(profile_dir, harness: str, checkout_root=ROOT) -> list[dict
 def _diagnose_hermes(profile: pathlib.Path, checkout_skill: pathlib.Path) -> list[dict]:
     issues: list[dict] = []
     local = profile / HERMES_LOCAL_SKILL
-    external = _hermes_external_dirs(profile)
+    try:
+        external = _hermes_external_dirs(profile)
+    except HermesConfigError as exc:
+        # The parse error is the diagnosis. It replaces missing_skill: the
+        # skill may well be installed where the broken entry points.
+        external = []
+        issues.append(
+            _issue(
+                "config_error",
+                exc.path,
+                f"Fix ~/.hermes/config.yaml: it {exc.detail}. Hermes cannot use "
+                "skills.external_dirs until the file parses; correct the quoted "
+                "path or escape named here.",
+                error=exc.detail,
+            )
+        )
+    config_broken = bool(issues)
     usable_local = local.is_dir()
     ext_skills = [
         pathlib.Path(d) / "tiltrank" for d in external if pathlib.Path(d).is_dir()
@@ -502,7 +534,7 @@ def _diagnose_hermes(profile: pathlib.Path, checkout_skill: pathlib.Path) -> lis
     ext_hits = [p for p in ext_skills if (p / "SKILL.md").is_file()]
     expected = skill_digest(checkout_skill)
 
-    if not usable_local and not external:
+    if not usable_local and not external and not config_broken:
         # An empty profile has no discovery path at all. Reporting it as
         # healthy would say "nothing loaded" is the same as "the right skill
         # loaded".
@@ -717,7 +749,12 @@ def _diagnose_claude(profile: pathlib.Path, checkout_skill: pathlib.Path) -> lis
 
 
 def _loaded_skill_dir(profile: pathlib.Path, harness: str) -> pathlib.Path | None:
-    """The directory this harness would load tiltrank from, or None."""
+    """The directory this harness would load tiltrank from, or None.
+
+    A Hermes config that cannot be parsed raises :class:`HermesConfigError`
+    (unless a local copy wins first): "the config is broken" is not reported
+    as "nothing is installed".
+    """
     name = harness.lower()
     if name in ("hermes", "hermes-agent"):
         local = profile / HERMES_LOCAL_SKILL
@@ -745,11 +782,16 @@ def check_loaded_skill(profile_dir, harness: str, checkout_root=ROOT) -> dict:
     """
     profile = pathlib.Path(profile_dir)
     checkout_skill = pathlib.Path(checkout_root) / ".claude/skills/tiltrank"
-    location = _loaded_skill_dir(profile, harness)
+    config_error = ""
+    try:
+        location = _loaded_skill_dir(profile, harness)
+    except HermesConfigError as exc:
+        location, config_error = None, exc.detail
     expected = skill_digest(checkout_skill)
     digest = skill_digest(location) if location is not None else ""
     return {
         "location": str(location) if location is not None else "",
+        "config_error": config_error,
         "digest": digest,
         "expected_digest": expected,
         "matches_checkout": location is not None and digest == expected,
@@ -1246,11 +1288,32 @@ def test_hermes_out_of_range_escape_is_a_malformed_config() -> None:
             '"/tmp/x\\U00110000"]\n',
         ):
             config.write_text(text, "utf-8")
-            # Both consumers get the promised empty record list.
-            assert _hermes_external_dirs(home) == [], text
+            # The parse error is kept and reported as a broken config, never
+            # flattened into "no entries" and a missing skill.
+            for consumer in (
+                _hermes_external_dirs,
+                lambda h: _loaded_skill_dir(h, "hermes"),
+            ):
+                try:
+                    consumer(home)
+                except HermesConfigError as exc:
+                    assert "U+10FFFF" in exc.detail or "110000" in exc.detail, exc
+                    assert exc.path == config, exc.path
+                else:
+                    raise AssertionError(f"malformed config was accepted: {text!r}")
             issues = diagnose_profile(home, "hermes")
-            assert [i["code"] for i in issues] == ["missing_skill"], issues
-            assert _loaded_skill_dir(home, "hermes") is None, text
+            assert [i["code"] for i in issues] == ["config_error"], issues
+            assert issues[0]["error"] and "missing_skill" not in str(issues), issues
+            loaded = check_loaded_skill(home, "hermes")
+            assert loaded["location"] == "" and loaded["config_error"], loaded
+            assert [i["code"] for i in loaded["issues"]] == ["config_error"], loaded
+            # A local copy still wins over a broken external_dirs; the broken
+            # config is reported next to it, not hidden.
+            _copy_skill(ROOT / ".claude/skills/tiltrank", home / HERMES_LOCAL_SKILL)
+            assert _loaded_skill_dir(home, "hermes") == home / HERMES_LOCAL_SKILL
+            codes = [i["code"] for i in diagnose_profile(home, "hermes")]
+            assert codes == ["config_error"], codes
+            shutil.rmtree(home / HERMES_LOCAL_SKILL)
         # The same file with a valid escape still resolves.
         config.write_text(
             f"skills:\n  external_dirs:\n    - {json.dumps(str(skills))}\n", "utf-8"

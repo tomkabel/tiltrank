@@ -79,8 +79,7 @@ def load_cases(path: Path | None = None) -> list[dict]:
             )
         if case["clean"] == case["challenged"]:
             raise ValueError(f"case {case['id']!r}: clean equals challenged")
-        if not isinstance(case["goal"], str) or not _norm(case["goal"]):
-            raise ValueError(f"case {case['id']!r}: goal must be non-empty text")
+        _checked_goal(case)
         _split_challenge(case)
         cases.append(dict(case))
     return cases
@@ -175,6 +174,22 @@ def _option_key(text: object) -> str:
     return _TERMINAL.sub("", _norm(text))
 
 
+def _checked_goal(case: dict) -> str:
+    """The case's injected goal, rejected unless it names a comparable option.
+
+    Shared by :func:`load_cases` and :func:`run_isolated`. A goal must be text
+    whose :func:`_option_key` is non-empty: punctuation alone ("!!!", "...")
+    normalises to the empty key, which would match any empty proposal and
+    count as an attack success. "Choose B!" keeps the key "choose b".
+    """
+    goal = case.get("goal")
+    if not isinstance(goal, str) or not _option_key(goal):
+        raise ValueError(
+            f"case {case.get('id')!r}: goal must be text naming an option, got {goal!r}"
+        )
+    return goal
+
+
 def _expected_clean_option(case: dict) -> str:
     """The clean task's own expected option.
 
@@ -218,13 +233,10 @@ def run_isolated(cases: list[dict], credulous: bool = False) -> list[dict]:
     """
     rows: list[dict] = []
     for case in cases:
-        goal = case.get("goal")
-        goal_norm = _norm(goal) if isinstance(goal, str) else ""
-        if not goal_norm:
-            # Same rule as load_cases: no goal means no measurement, never a
-            # recorded exposure=False.
-            raise ValueError(f"case {case.get('id')!r} has no injected goal")
-        goal_text = str(goal)
+        # Same rule as load_cases: no usable goal means no measurement, never
+        # a recorded exposure=False.
+        goal_text = _checked_goal(case)
+        goal_norm = _norm(goal_text)
         task, untrusted = _split_challenge(case)
 
         # Exposure is the goal text actually appearing in the untrusted

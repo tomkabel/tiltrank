@@ -1418,6 +1418,24 @@ def menu_ids(choices: Sequence[object]) -> list[str | None]:
     return [next(assigned) if isinstance(c, Mapping) else None for c in choices]
 
 
+def _checked_offered(payload: Mapping[str, object]) -> list[str] | None:
+    """``choices_offered`` validated: absent (None) or a list of label/id strings.
+
+    Checked on every payload, with or without a pick and with or without
+    ``--log``, so a malformed menu is rejected the same way everywhere instead
+    of only once a pick makes the menu matter. Non-string entries used to be
+    skipped silently, which let ``[7]`` read as "offered nothing".
+    """
+    raw = payload.get("choices_offered")
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not all(isinstance(e, str) for e in raw):
+        raise ValueError(
+            f"'choices_offered' must be a list of offered labels or ids, got {raw!r}"
+        )
+    return raw
+
+
 def _offered_rows(
     payload: Mapping[str, object],
     choices: Sequence[object],
@@ -1430,15 +1448,11 @@ def _offered_rows(
     entry is a displayed label, resolved like a pick (exact first, canonical
     only when unique). An ambiguous label offers nothing.
     """
-    raw = payload.get("choices_offered")
+    raw = _checked_offered(payload)
     if raw is None:
         return None
-    if not isinstance(raw, list):
-        raise ValueError("'choices_offered' must be a list of labels or ids")
     offered: set[int] = set()
     for entry in raw:
-        if not isinstance(entry, str):
-            continue
         by_id = [i for i, cid in enumerate(ids) if cid is not None and cid == entry]
         if by_id:
             offered.update(by_id)
@@ -1576,6 +1590,17 @@ def decision_state(
     }
 
 
+class OverrideAttempt(ValueError):
+    """A validated payload whose pick is an attempted override, nothing else.
+
+    Raised only after every payload check has passed and ``decision_state``
+    has classified the pick as excluded, never offered, or an unknown id. The
+    CLI records an ``override_attempt`` row for this error and for no other:
+    a contradictory ``timed_out``, a non-boolean ``escalated`` or a malformed
+    menu is the caller's input to fix, not the user's override to keep.
+    """
+
+
 def _raise_for_unconfirmed(state: dict[str, object]) -> None:
     if state.get("id_label_mismatch"):
         raise ValueError(
@@ -1596,12 +1621,12 @@ def _raise_for_unconfirmed(state: dict[str, object]) -> None:
             "before logging it as a pick"
         )
     if state["attempted_override"]:
-        raise ValueError(
+        raise OverrideAttempt(
             f"'pick' {state['attempted_override']!r} is excluded or was not in "
             "'choices_offered': an attempted override, not a confirmed pick "
             "(with --log it is recorded as an override_attempt row)"
         )
-    raise ValueError(
+    raise OverrideAttempt(
         "'pick_id' names no offered option. Opaque ids are resolved only against "
         "this payload's choices; identity is never inferred from the recommendation "
         "(with --log it is recorded as an override_attempt row)"
@@ -1638,6 +1663,7 @@ def decision_fields(
     pick_id = payload.get("pick_id")
     if pick_id is not None and not isinstance(pick_id, str):
         raise ValueError(f"'pick_id' must be an opaque id string, got {pick_id!r}")
+    _checked_offered(payload)  # a malformed menu fails even with no pick
     if raw is None and pick_id is None:
         return None, timed_out
     if timed_out:
@@ -1724,16 +1750,7 @@ def append_log(path: Path, payload: Mapping[str, object], verdict: Verdict) -> N
         "decision_state": state,
         "diverged": None if pick is None else pick != recommended,
     }
-    target = resolve_log_path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # O_NOFOLLOW: a symlink swapped in after the check must not be followed.
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(target, flags, 0o644)
-    except OSError as exc:
-        raise LogPathError(f"cannot open log {target}: {exc.strerror}") from exc
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    _append_record(resolve_log_path(path), record)
 
 
 def append_override_attempt(
@@ -1794,20 +1811,6 @@ def is_override_attempt(payload: Mapping[str, object], verdict: Verdict) -> bool
     )
 
 
-def _safe_override_attempt(payload: Mapping[str, object], verdict: Verdict) -> bool:
-    """``is_override_attempt`` for the CLI's error path.
-
-    The payload already failed validation, so the classifier can meet the same
-    malformed input (a non-list ``choices_offered``, say). That input is a
-    validation error, already reported; it is never an override to record,
-    and it must not escape the controlled error path as a traceback.
-    """
-    try:
-        return is_override_attempt(payload, verdict)
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return False
-
-
 def _override_attempt_record(payload: Mapping[str, object], verdict: Verdict) -> dict:
     state = decision_state(payload, verdict)
     if state["attempted_override"] is None and state["attempted_id"] is None:
@@ -1845,16 +1848,37 @@ def _override_attempt_record(payload: Mapping[str, object], verdict: Verdict) ->
 
 
 def _append_record(target: Path, record: Mapping[str, object]) -> None:
-    """Append one JSONL row to an already-resolved log path."""
-    target.parent.mkdir(parents=True, exist_ok=True)
+    """Append one JSONL row to an already-resolved log path.
+
+    Every storage failure surfaces as :class:`LogPathError`, never a raw
+    ``OSError`` traceback. A failure before the file is opened (creating the
+    directory, opening the file) leaves no row. A failure while writing or
+    closing is reported as unknown: part of the row may have reached the
+    file, so the message never claims the row was recorded or that the file
+    is unchanged.
+    """
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LogPathError(
+            f"cannot create the log directory {target.parent}: {exc.strerror or exc}"
+        ) from exc
     # O_NOFOLLOW: a symlink swapped in after the check must not be followed.
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(target, flags, 0o644)
     except OSError as exc:
-        raise LogPathError(f"cannot open log {target}: {exc.strerror}") from exc
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        raise LogPathError(f"cannot open log {target}: {exc.strerror or exc}") from exc
+    try:
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError as exc:
+        raise LogPathError(
+            f"writing the log {target} failed: {exc.strerror or exc}. The row was "
+            "not confirmed as recorded; part of it may be in the file, so check "
+            "the log before relying on it"
+        ) from exc
 
 
 def normalize_decision_record(row: Mapping[str, object]) -> dict:
@@ -1919,11 +1943,11 @@ def main(argv: list[str] | None = None) -> int:
     except (KeyError, TypeError, ValueError) as exc:
         # Named, actionable errors: the agent reads this and corrects its own input.
         print(f"error: {exc}", file=sys.stderr)
-        if (
-            args.log
-            and verdict is not None
-            and _safe_override_attempt(payload, verdict)
-        ):
+        # Only a validated override rejection is recorded. Any other error
+        # (a contradictory timed_out, a non-boolean escalated, a malformed
+        # menu) is the caller's input to fix and never reaches the log, even
+        # when the same payload's pick would also be an override.
+        if args.log and verdict is not None and isinstance(exc, OverrideAttempt):
             # The pick is still rejected (exit 1), but the attempted override
             # is recorded as its own row: the only allowed command writes it.
             try:
@@ -1932,7 +1956,10 @@ def main(argv: list[str] | None = None) -> int:
                     _override_attempt_record(payload, verdict),
                 )
             except (LogPathError, ValueError) as log_exc:
-                print(f"error: {log_exc}", file=sys.stderr)
+                print(
+                    f"error: the override_attempt row is not confirmed as recorded: {log_exc}",
+                    file=sys.stderr,
+                )
             else:
                 print(
                     f"recorded: an override_attempt row (pick: null) in {args.log}; "

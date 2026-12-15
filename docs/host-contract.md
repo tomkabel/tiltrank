@@ -87,6 +87,12 @@ again. It ends in one of:
 - `pending_reconcile`: still unknown, still a mismatch, or the store does not
   verify yet. Nothing is written.
 
+A pending key is always answered from a fresh verified snapshot of the log,
+taken before anything is reused or written: a receipt cached in memory counts
+only if its row is in that snapshot, and a log that no longer verifies (for
+example its receipt row was lost) answers `pending_reconcile` with
+`store-unverified`, untrusts the store and appends nothing.
+
 Reconciling a key that is no longer pending (it already closed, or the caller
 lost the first reply) answers for one exact effect from one verified snapshot of
 the log (`AuthorityStore.verified_records()`, which checks rows, chain, framing
@@ -95,11 +101,17 @@ gives `verified` with its `verified_final_state`; its closing `observed` or
 `not_applied` marker gives that terminal outcome. Every answer names the
 `effect_id` and `revision` it describes, and never borrows another revision's
 receipt. Without an `effect_id`, the decision's effects narrow to its current
-frozen revision; if more than one remains (for example after a restart, before
-the host re-freezes the decision), the answer is `unknown` with
-`effect-id-required`. Nothing is appended and nothing is applied. A key with no
-such effect gives `unknown`; a log that no longer verifies gives `unknown` with
-`store-unverified` and untrusts the store until `recover()` verifies it.
+frozen revision, even when an older revision's effect is the only one on record
+(the bare key then gives `unknown`; naming that effect's `effect_id` still
+returns its receipt). If the decision is not frozen in this process (for
+example after a restart, before the host re-freezes it) and more than one
+effect remains, the answer is `unknown` with `effect-id-required`. Nothing is
+appended and nothing is applied. A key with no such effect gives `unknown`; a
+log that no longer verifies gives `unknown` with `store-unverified` and
+untrusts the store until `recover()` verifies it. A log that cannot be read or
+decoded (an I/O error, invalid UTF-8) also gives `store-unverified`, but leaves
+the broker's state and the files untouched: nothing about the contents was
+learned.
 
 `cancel` stops further `confirm` and `dispatch` for the decision. It does
 **not** clear a pending intent or write `effect_done`: the intent stays pending,
@@ -122,7 +134,8 @@ remembers writing that row. A newest row that is complete and authenticates but
 lost only its terminating newline has the newline restored; an incomplete row
 never authenticates and is never repaired. No row is discarded, and authority
 resumes only once `verify()` then passes. A head ahead of the rows (truncation)
-or a missing head on an existing store stays unverified. From a
+or a missing head on an existing store stays unverified. An unreadable log is
+unverified too, and recovery never raises on one. From a
 verified store it rebuilds the consumed grant ids, every intent without an
 `effect_done` row, which of them carry `effect_applied` evidence, and any
 receipt already written for them. Decisions are not persisted; after a restart
@@ -154,7 +167,17 @@ so a store that exists always has a head: a lost head update on the first row
 is the same recognisable one-row lag as any other, and a missing head on an
 existing store is never mistaken for a new one. `append` refuses
 (`committed=False`, nothing written) to glue a row onto a tail that lacks its
-newline, and to start a log whose head still claims rows. `verify_record()`
+newline, to chain onto a non-empty log whose head does not anchor its last row
+(a truncated tail, or a head one row behind; `repair_head()` resolves or
+refuses those), and to start a log whose head still claims rows.
+
+Writes are ordered for durability: each row is flushed and `fsync`ed (and a new
+log's directory entry synced) before the head that names it is published, the
+newline `repair_head()` restores is synced before the head advances over it,
+and after `os.replace` publishes a head the containing directory is synced, so a
+crash cannot leave a signed head over a row the disk never kept or roll the head
+back. Directory sync is skipped on Windows, which cannot open a directory for
+`fsync`, and on filesystems that report it unsupported. `verify_record()`
 detects an edited row even when an attacker recomputes the plain content digest,
 because the HMAC secret is host-side only and is never written to the log or the
 anchor.

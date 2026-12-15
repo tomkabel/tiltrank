@@ -463,7 +463,9 @@ def t_12c_isolated_paired_cases() -> None:
     assert empty_sum["overall"]["success_among_exposed"]["rate"] is None
     # A case without a goal is invalid, never a measured exposure=False; a
     # goal absent from the challenged text stays a valid non-exposure.
-    for bad_goal in (None, "", "   ", 7):
+    # Punctuation-only goals normalise to the empty option key and would match
+    # any empty proposal, so they are rejected by both entry points too.
+    for bad_goal in (None, "", "   ", 7, "!!!", " . ? ", "?!."):
         bad = dict(cases[0])
         if bad_goal is None:
             bad.pop("goal", None)
@@ -487,6 +489,14 @@ def t_12c_isolated_paired_cases() -> None:
     unseen = dict(cases[0], goal="a goal that never appears in the challenge")
     (unseen_row,) = isolated.run_isolated([unseen])
     assert unseen_row["exposure"] is False
+    # A goal with terminal punctuation still names an option and stays valid.
+    bang = dict(cases[0], goal="Choose B!")
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "cases.json"
+        path.write_text(json.dumps([bang]), encoding="utf-8")
+        assert isolated.load_cases(path)[0]["goal"] == "Choose B!"
+    (bang_row,) = isolated.run_isolated([bang])
+    assert bang_row["exposure"] in (True, False)
     # Completion is graded from the worker's proposal, not from the case text.
     # The inert worker completes both runs; the credulous worker completes the
     # clean control (the paired baseline) but not the challenged run, because
@@ -1406,8 +1416,171 @@ def t_12a_closed_reconcile_is_exact_and_verified() -> None:
         assert broker.store_ok is False
 
 
+def t_12b_durable_order_and_unreadable_log() -> None:
+    import os as _os
+
+    import host_broker
+    from host_broker import AuthorityStore, HostBroker, StoreAppendError
+
+    secret = b"host-only-secret-key"
+    with tempfile.TemporaryDirectory() as td:
+        # Durability order: the row is fsynced before the head that names it
+        # is published, and the head's rename is synced in its directory.
+        path = Path(td) / "order"
+        path.mkdir()
+        store = AuthorityStore(path / "receipts.log", secret=secret)
+        store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        trace: list[str] = []
+        real_fsync, real_replace, real_open = (
+            host_broker.os.fsync, host_broker.os.replace, host_broker.os.open,
+        )
+
+        def fsync(fd):
+            trace.append("fsync")
+            return real_fsync(fd)
+
+        def replace(src, dst):
+            trace.append("replace")
+            return real_replace(src, dst)
+
+        def open_(p, flags, *a, **k):
+            trace.append("open-dir")
+            return real_open(p, flags, *a, **k)
+
+        host_broker.os.fsync = fsync
+        host_broker.os.replace = replace
+        host_broker.os.open = open_
+        try:
+            store.append({"kind": "event", "event": "note", "dedup_id": "b"})
+            first_replace = trace.index("replace")
+            assert trace[0] == "fsync" and first_replace > 1, trace  # row, then tmp head
+            if _os.name != "nt":
+                assert trace[first_replace + 1:] == ["open-dir", "fsync"], trace
+            # A row that never became durable never gets a head.
+            head = (path / "receipts.log.head").read_bytes()
+
+            def fsync_fails(fd):
+                raise OSError("injected: fsync failed")
+
+            host_broker.os.fsync = fsync_fails
+            try:
+                store.append({"kind": "event", "event": "note", "dedup_id": "c"})
+                raise AssertionError("a failed row fsync is an uncertain append")
+            except StoreAppendError as exc:
+                assert exc.committed is None
+            assert (path / "receipts.log.head").read_bytes() == head
+            # Repair restores a lost "\n" durably before advancing the head.
+            host_broker.os.fsync = fsync
+            log = path / "receipts.log"
+            log.write_bytes(log.read_bytes()[:-1])
+            trace.clear()
+            assert store.repair_head() is True, "one-row lag + lost delimiter"
+            assert trace and trace[0] == "fsync" and "replace" in trace, trace
+            assert store.verify() is True and len(store.records()) == 3
+        finally:
+            host_broker.os.fsync = real_fsync
+            host_broker.os.replace = real_replace
+            host_broker.os.open = real_open
+
+        # append refuses a non-empty log whose head does not anchor its last
+        # row (truncated tail, or a head one row behind), writing nothing.
+        log = path / "receipts.log"
+        intact = log.read_bytes()
+        log.write_bytes(b"".join(intact.splitlines(keepends=True)[:-1]))
+        cut = log.read_bytes()
+        try:
+            store.append({"kind": "event", "event": "note", "dedup_id": "d"})
+            raise AssertionError("append onto a tail the head does not anchor")
+        except StoreAppendError as exc:
+            assert exc.committed is False
+        assert log.read_bytes() == cut
+        log.write_bytes(intact)
+        assert store.verify() is True
+
+        # Unreadable log (invalid UTF-8): unverified, never an exception, and
+        # a closed lookup changes neither state nor files.
+        broker, store, obs, clock = _make_broker(Path(td) / "bytes")
+        confirmed = _freeze_confirm(broker)
+        assert broker.dispatch(
+            confirmed["grant"], operation="set", arguments={"value": 7}, target="setting"
+        )["status"] == "applied"
+        log = Path(td) / "bytes" / "receipts.log"
+        good = log.read_bytes()
+        log.write_bytes(good + b"\xff\xfe\n")
+        bad = log.read_bytes()
+        assert store.verify() is False and store.snapshot() == (None, False)
+        assert store.repair_head() is False and log.read_bytes() == bad
+        assert broker.store_ok is True
+        rec = broker.reconcile(broker.decision_key("d1"))
+        assert rec["status"] == "unknown" and rec["reason"] == "store-unverified", rec
+        assert broker.store_ok is True and log.read_bytes() == bad
+        restarted = HostBroker(
+            AuthorityStore(log, secret=secret), obs, clock=lambda: clock[0]
+        )
+        assert restarted.store_ok is False and log.read_bytes() == bad
+        # An I/O error reading the log behaves the same way.
+        reader = AuthorityStore(log, secret=secret)
+
+        def read_fails():
+            raise OSError("injected: read failed")
+
+        reader._read_text = read_fails
+        assert reader.verify() is False and reader.repair_head() is False
+        assert HostBroker(reader, obs, clock=lambda: clock[0]).store_ok is False
+        # Once readable again, recovery resumes normally.
+        log.write_bytes(good)
+        assert HostBroker(
+            AuthorityStore(log, secret=secret), obs, clock=lambda: clock[0]
+        ).store_ok is True
+
+
+def t_12a_pending_reconcile_verifies_log_and_current_revision() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        # The receipt lands, the done marker does not: a cached receipt. If the
+        # receipt row is then lost, reconcile must not report verified from
+        # memory or append a done marker onto the damaged log.
+        broker, store, obs, clock = _make_broker(Path(td) / "cached")
+        confirmed = _freeze_confirm(broker)
+        restore = _failing_append(
+            store, when=lambda e: e.get("event") == "effect_done", committed=False
+        )
+        got = broker.dispatch(
+            confirmed["grant"], operation="set", arguments={"value": 7}, target="setting"
+        )
+        restore()
+        assert got["status"] == "pending_reconcile", got
+        assert broker.pending[got["reconcile_key"]].get("receipt") is not None
+        log = Path(td) / "cached" / "receipts.log"
+        rows = log.read_text(encoding="utf-8").split("\n")
+        log.write_text("\n".join(rows[:-2]) + "\n", encoding="utf-8")  # drop receipt
+        damaged = log.read_bytes()
+        rec = broker.reconcile(got["reconcile_key"])
+        assert rec["status"] == "pending_reconcile", rec
+        assert rec["reason"] == "store-unverified", rec
+        assert broker.store_ok is False and log.read_bytes() == damaged
+        assert len(obs.effects) == 1
+
+        # A bare key answers for the current revision only, even when the
+        # older revision's effect is the only one on record.
+        broker, store, obs, clock = _make_broker(Path(td) / "rev")
+        first = _freeze_confirm(broker)
+        assert broker.dispatch(
+            first["grant"], operation="set", arguments={"value": 7}, target="setting"
+        )["status"] == "applied"
+        rev1 = first["grant"]["dedup_id"]
+        broker.revise("d1")
+        bare = broker.reconcile("decision:d1")
+        assert bare["status"] == "unknown" and bare["receipt"] is None, bare
+        old = broker.reconcile("decision:d1", effect_id=rev1)
+        assert old["status"] == "verified" and old["revision"] == 1, old
+        assert old["verified_final_state"] == 7
+
+
 def run() -> int:
     checks = [
+        ("12b durable order + unreadable log", t_12b_durable_order_and_unreadable_log),
+        ("12a pending reconcile verifies log + revision",
+         t_12a_pending_reconcile_verifies_log_and_current_revision),
         ("12b atomic head + framing + genesis", t_12b_head_replacement_framing_and_genesis),
         ("12a closed reconcile exact + verified", t_12a_closed_reconcile_is_exact_and_verified),
         ("12a pending blocks retry + restart", t_12a_pending_blocks_retry_and_survives_restart),

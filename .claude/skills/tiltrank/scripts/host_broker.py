@@ -28,6 +28,7 @@ Design rules enforced here:
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
@@ -144,6 +145,41 @@ def _matches(observed: object, expected_digest: object) -> bool:
     return _state_digest(observed) == expected_digest
 
 
+def _fsync_dir(directory: Path) -> None:
+    """Make a create or rename in ``directory`` durable (POSIX).
+
+    Windows cannot open a directory for fsync and NTFS journals the rename
+    itself, so it is skipped there; a filesystem that rejects directory fsync
+    as unsupported is treated the same way. Any other error propagates.
+    """
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError as exc:
+        if exc.errno in _FSYNC_UNSUPPORTED:
+            return
+        raise
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in _FSYNC_UNSUPPORTED:
+            raise
+    finally:
+        os.close(fd)
+
+
+_FSYNC_UNSUPPORTED = frozenset(
+    code
+    for code in (
+        getattr(errno, "EINVAL", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "EOPNOTSUPP", None),
+    )
+    if code is not None
+)
+
+
 class AuthorityStore:
     """Append-only, MAC-authenticated JSONL receipt store.
 
@@ -210,6 +246,9 @@ class AuthorityStore:
             except OSError:
                 pass
             raise
+        # The rename itself lives in the directory entry: sync it so a crash
+        # cannot roll the published head back to its predecessor.
+        _fsync_dir(self.head_path.parent)
 
     def _read_head(self) -> dict | None:
         """The signed head, or None when absent, unreadable or forged.
@@ -240,9 +279,18 @@ class AuthorityStore:
         return head
 
     def _read_text(self) -> str:
+        """The whole log. Raises OSError or UnicodeDecodeError when unreadable;
+        every caller that answers from the log treats that as unverified."""
         if not self.path.exists():
             return ""
         return self.path.read_text(encoding="utf-8")
+
+    def _try_read_text(self) -> str | None:
+        """The whole log, or None when it cannot be read or decoded."""
+        try:
+            return self._read_text()
+        except (OSError, UnicodeDecodeError):
+            return None
 
     @staticmethod
     def _split(text: str) -> list[str]:
@@ -257,7 +305,8 @@ class AuthorityStore:
         return not text.strip() or text.endswith("\n")
 
     def _lines(self) -> list[str]:
-        return self._split(self._read_text())
+        text = self._try_read_text()
+        return [] if text is None else self._split(text)
 
     def append(self, event: dict) -> dict:
         """Append one authenticated row, preserving every existing byte.
@@ -268,12 +317,18 @@ class AuthorityStore:
         the head anchor is stale, and the store's state must be re-established
         with ``verify()`` before it is trusted again.
 
-        Two preconditions are checked before anything is written, both as
-        ``committed=False``: the log must end on a row boundary (an
-        authenticated last row missing only its "\\n" is restored by
-        ``repair_head()``, never by gluing the next row onto it), and an empty
-        log gets its signed genesis head first. An empty log whose head claims
-        rows (a truncated store) is refused rather than re-anchored over.
+        Preconditions are checked before anything is written, all as
+        ``committed=False``: the log must be readable and end on a row boundary
+        (an authenticated last row missing only its "\\n" is restored by
+        ``repair_head()``, never by gluing the next row onto it); a non-empty
+        log's signed head must anchor its last row (a stale or missing head is
+        ``repair_head()``'s to resolve); and an empty log gets its signed
+        genesis head first. An empty log whose head claims rows (a truncated
+        store) is refused rather than re-anchored over.
+
+        Ordering is durable: the row is flushed and fsynced (and, for a new
+        log, its directory entry synced) before the head that names it is
+        published, and the head's own rename is synced in its directory.
         """
         if not isinstance(event, dict):
             raise ValueError(f"event must be an object, got {event!r}")
@@ -281,28 +336,37 @@ class AuthorityStore:
             body = {
                 k: v for k, v in event.items() if k not in ("payload_digest", "mac")
             }
+            created = not self.path.exists()
             text = self._read_text()
             if not self._framed(text):
                 raise ValueError("log tail is not row-framed; repair_head() first")
             lines = self._split(text)
+            head = self._read_head()
             if not lines:
-                head = self._read_head()
                 if head is None:
                     if self.head_path.exists():
                         raise ValueError("head unreadable over an empty log")
                     self._write_anchor(0, GENESIS)
                 elif head["seq"] != 0:
                     raise ValueError("head anchors rows the log no longer has")
-            try:
-                last = json.loads(lines[-1]) if lines else None
-            except json.JSONDecodeError:
-                last = None
+                prev = GENESIS
+            else:
+                # Never chain onto a tail the head does not anchor: a lost
+                # row or a stale head is repaired (or refused) by
+                # repair_head(), never papered over by the next append.
+                try:
+                    last = json.loads(lines[-1])
+                except (ValueError, RecursionError):
+                    last = None
+                if (
+                    not isinstance(last, dict)
+                    or head is None
+                    or head["seq"] != last.get("seq")
+                    or head["payload_digest"] != last.get("payload_digest")
+                ):
+                    raise ValueError("head does not anchor the log's last row")
+                prev = last["payload_digest"]
             seq = len(lines) + 1
-            prev = (
-                last.get("payload_digest", GENESIS)
-                if isinstance(last, dict)
-                else GENESIS
-            )
             body["seq"] = seq
             body["prev"] = prev
             payload_digest = _sha256(_canonical(body))
@@ -318,6 +382,12 @@ class AuthorityStore:
         try:
             with handle:
                 handle.write(line)
+                # The row must be durable before the head names it, or a crash
+                # could leave a signed head over a row the disk never kept.
+                handle.flush()
+                os.fsync(handle.fileno())
+            if created:
+                _fsync_dir(self.path.parent)
         except Exception as exc:  # noqa: BLE001 - the row may be on disk
             raise StoreAppendError(f"append uncertain: {exc}", committed=None) from exc
         try:
@@ -384,9 +454,25 @@ class AuthorityStore:
         The rows, the chain, the row framing and the signed head are checked
         against the same bytes the caller then reads, so an answer drawn from
         the returned rows can never come from a log that changed between the
-        check and the lookup. None when anything fails.
+        check and the lookup. None when anything fails, including a log that
+        cannot be read or decoded.
         """
-        text = self._read_text()
+        return self.snapshot()[0]
+
+    def snapshot(self) -> tuple[list[dict] | None, bool]:
+        """``(verified rows or None, readable)`` from one read of the log.
+
+        ``readable`` is False when the log could not be read or decoded (an
+        I/O error, invalid UTF-8): the store is unverified for this read, but
+        nothing about its contents was learned, so callers need not treat it
+        as tampering.
+        """
+        text = self._try_read_text()
+        if text is None:
+            return None, False
+        return self._verified_of(text), True
+
+    def _verified_of(self, text: str) -> list[dict] | None:
         chain = self._chain_of(self._split(text))
         if chain is None or not self._framed(text):
             return None
@@ -404,9 +490,6 @@ class AuthorityStore:
         ):
             return chain
         return None
-
-    def _chain(self) -> list[dict] | None:
-        return self._chain_of(self._lines())
 
     def _chain_of(self, lines: list[str]) -> list[dict] | None:
         """Every row, when all of them authenticate and chain; else None."""
@@ -445,7 +528,9 @@ class AuthorityStore:
         """
         if self.verify():
             return True
-        text = self._read_text()
+        text = self._try_read_text()
+        if text is None:
+            return False  # unreadable: nothing is known, nothing is written
         chain = self._chain_of(self._split(text))
         if not chain:
             return False
@@ -483,6 +568,10 @@ class AuthorityStore:
             if not self._framed(text):
                 with self.path.open("a", encoding="utf-8", newline="\n") as handle:
                     handle.write("\n")
+                    # Same ordering as append(): the restored delimiter is
+                    # durable before the head is advanced over its row.
+                    handle.flush()
+                    os.fsync(handle.fileno())
             if not current:
                 self._write_head(last)
         except OSError:
@@ -955,7 +1044,10 @@ class HostBroker:
         * ``not_applied`` — the intent append's outcome was uncertain, so the
           effect never ran; the intent closes once the store verifies again.
         * ``pending_reconcile`` — still unknown, a mismatch, or the store
-          cannot be trusted yet. Nothing is written.
+          cannot be trusted yet. Nothing is written. A pending key is always
+          answered from a fresh verified snapshot of the log: an existing
+          receipt is reused only when its row is in that snapshot, and a log
+          that does not verify (or cannot be read) writes nothing.
 
         ``effect_id`` names the exact effect: every dispatch and reconcile
         result carries it (the grant's ``dedup_id``, which binds decision,
@@ -968,10 +1060,13 @@ class HostBroker:
         authenticated receipt gives ``verified`` with the receipt's
         ``verified_final_state``; a closing ``observed`` or ``not_applied``
         marker gives that terminal outcome. Without an ``effect_id`` the
-        decision's effects narrow to its current frozen revision, and more
-        than one candidate is ``unknown`` (``effect-id-required``), never
-        another revision's receipt. A log that does not verify answers
-        ``store-unverified``. Nothing is appended and nothing is applied.
+        decision's effects narrow to its current frozen revision (even when
+        an older revision's effect is the only one on record, which then
+        answers ``unknown``), and more than one candidate is ``unknown``
+        (``effect-id-required``), never another revision's receipt. A log
+        that does not verify answers ``store-unverified``; one that cannot be
+        read answers the same without changing the broker's state. Nothing
+        is appended and nothing is applied.
         A key with no such effect stays ``unknown``.
         """
         if not self.store_ok:
@@ -984,9 +1079,25 @@ class HostBroker:
             return self._closed_outcome(reconcile_key, effect_id)
         if not self.store_ok:
             return self._still_pending(reconcile_key, "store-unverified")
+        # Verify the log itself before anything is reused or written: a
+        # receipt cached in memory is no answer once its row may be gone.
+        rows, readable = self.store.snapshot()
+        if rows is None:
+            if readable:
+                self.store_ok = False
+            return self._still_pending(reconcile_key, "store-unverified")
         if pending.get("phase") in ("intent-uncertain", "intent-durable"):
             return self._finish(reconcile_key, pending, None, "not_applied")
-        existing = pending.get("receipt") or self._stored_receipt(pending["dedup_id"])
+        existing = next(
+            (
+                row
+                for row in rows
+                if row.get("kind") == "receipt"
+                and row.get("dedup_id") == pending["dedup_id"]
+            ),
+            None,
+        )
+        pending["receipt"] = existing
         if existing is not None:
             pending["receipt"] = existing
             return self._finish(
@@ -1106,11 +1217,14 @@ class HostBroker:
             return unknown("nothing-pending")
         if not self.store_ok:
             return unknown("store-unverified")
-        rows = self.store.verified_records()
+        rows, readable = self.store.snapshot()
         if rows is None:
-            # The log changed since recover(): nothing read from it is
-            # authority until it verifies again.
-            self.store_ok = False
+            if readable:
+                # The log changed since recover(): nothing read from it is
+                # authority until it verifies again.
+                self.store_ok = False
+            # An unreadable log taught nothing about its contents: answer
+            # unverified for this read and leave state and files alone.
             return unknown("store-unverified")
         standing = namespace == "standing"
 
@@ -1147,7 +1261,10 @@ class HostBroker:
         else:
             candidates = list(effects)
             decision = None if standing else self.decisions.get(ident)
-            if len(candidates) > 1 and decision is not None:
+            if decision is not None:
+                # A bare key means "the decision as it stands now": only the
+                # current revision's effect answers it, even when an older
+                # revision's effect is the only one on record.
                 candidates = [
                     d for d in candidates if effects[d] == decision["revision"]
                 ]

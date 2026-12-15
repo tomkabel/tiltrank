@@ -1830,6 +1830,140 @@ def test_cli_malformed_choices_offered_stays_a_validation_error() -> None:
         assert [r["kind"] for r in rows] == ["override_attempt"], rows
 
 
+def test_malformed_menu_is_rejected_with_or_without_a_pick() -> None:
+    # The menu shape is checked before the no-pick early return, so a payload
+    # with no answer yet fails the same way as one with an answer, and the
+    # same way with and without --log. Non-string entries are no longer
+    # skipped as if the menu offered nothing.
+    verdict = ranked(_twins()["choices"])
+    for bad in ("id-a", 7, {"id-a": True}, ["id-a", 7], [None]):
+        for extra in ({}, {"pick": "Alpha", "pick_id": "id-a"}):
+            payload = _twins(choices_offered=bad, **extra)
+            raises(
+                lambda p=payload: _rubric.decision_fields(p, verdict),
+                containing="choices_offered",
+            )
+        proc = cli(_twins(choices_offered=bad))
+        assert proc.returncode == 1 and "choices_offered" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        proc = cli(
+            _twins(choices_offered=[7]),
+            "--log",
+            str(log),
+            env={"TILTRANK_LOG_BASE": tmp},
+        )
+        assert proc.returncode == 1 and "choices_offered" in proc.stderr
+        assert not log.exists() or not log.read_text(encoding="utf-8").strip()
+    # An omitted menu and a well-formed one stay valid without a pick.
+    for ok in (None, [], ["id-a", "Beta"]):
+        payload = _twins() if ok is None else _twins(choices_offered=ok)
+        assert _rubric.decision_fields(payload, verdict) == (None, False)
+        assert cli(payload).returncode == 0
+
+
+def test_cli_logs_only_a_validated_override_rejection() -> None:
+    # `Beta` outside the offered menu is an override on its own. Paired with a
+    # payload error it is that error the caller must fix: nothing is logged.
+    unoffered = {"pick": "Beta", "choices_offered": ["id-a", "id-b"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "decisions.log"
+        env = {"TILTRANK_LOG_BASE": tmp}
+        for broken, needle in (
+            ({"timed_out": True}, "timed_out"),
+            ({"timed_out": "yes"}, "timed_out"),
+            ({"escalated": "true"}, "escalated"),
+            ({"escalated": 1}, "escalated"),
+            ({"abstained": True}, "abstained"),
+        ):
+            payload = _twins(**unoffered, **broken)
+            assert _rubric.is_override_attempt(payload, ranked(payload["choices"])) or (
+                "abstained" in broken
+            )
+            proc = cli(payload, "--log", str(log), env=env)
+            assert proc.returncode == 1 and needle in proc.stderr, (broken, proc.stderr)
+            assert "recorded: an override_attempt" not in proc.stderr, proc.stderr
+        assert not log.exists() or not log.read_text(encoding="utf-8").strip()
+        # The same pick in a clean payload is the one case that is recorded.
+        proc = cli(_twins(**unoffered), "--log", str(log), env=env)
+        assert proc.returncode == 1 and "recorded: an override_attempt" in proc.stderr
+        rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        assert [r["kind"] for r in rows] == ["override_attempt"], rows
+    # The typed error is what the CLI keys on; other errors are plain ValueError.
+    verdict = ranked(_twins()["choices"])
+    try:
+        _rubric.decision_fields(_twins(**unoffered), verdict)
+    except _rubric.OverrideAttempt:
+        pass
+    else:
+        raise AssertionError("an unoffered pick must raise OverrideAttempt")
+    for broken in ({"timed_out": True}, {"escalated": "true"}):
+        try:
+            _rubric.decision_fields(_twins(**unoffered, **broken), verdict)
+        except _rubric.OverrideAttempt as exc:
+            raise AssertionError(
+                f"{broken} is a payload error, not an override"
+            ) from exc
+        except ValueError:
+            pass
+
+
+def test_log_storage_failures_are_reported_not_claimed_as_recorded() -> None:
+    record = {"kind": "override_attempt", "pick": None}
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        # mkdir fails: the log's parent is a regular file.
+        (base / "blocker").write_text("x", encoding="utf-8")
+        raises(
+            lambda: _rubric._append_record(base / "blocker" / "sub" / "d.log", record),
+            containing="cannot create the log directory",
+        )
+        # write/close fails: the error says the row is not confirmed and does
+        # not claim the file is unchanged.
+        target = base / "d.log"
+
+        class _Failing:
+            def __init__(self, fd: int) -> None:
+                os.close(fd)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc) -> bool:
+                return False
+
+            def write(self, _text: str) -> int:
+                raise OSError(28, "No space left on device")
+
+        real = _rubric.os.fdopen
+        _rubric.os.fdopen = lambda fd, *a, **k: _Failing(fd)  # type: ignore[assignment]
+        try:
+            try:
+                _rubric._append_record(target, record)
+            except _rubric.LogPathError as exc:
+                text = str(exc)
+                assert "No space left on device" in text, text
+                assert "not confirmed as recorded" in text, text
+                assert "unchanged" not in text, text
+            else:
+                raise AssertionError("a failed write must raise LogPathError")
+        finally:
+            _rubric.os.fdopen = real  # type: ignore[assignment]
+        # CLI: a storage failure on the override path exits 1, prints no
+        # traceback and never prints the "recorded" line.
+        proc = cli(
+            _twins(pick="Beta", choices_offered=["id-a", "id-b"]),
+            "--log",
+            str(base / "blocker" / "sub" / "d.log"),
+            env={"TILTRANK_LOG_BASE": tmp},
+        )
+        assert proc.returncode == 1, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        assert "recorded: an override_attempt" not in proc.stderr, proc.stderr
+        assert "not confirmed as recorded" in proc.stderr, proc.stderr
+
+
 def test_log_rows_carry_the_ids_decision_state_resolved_against() -> None:
     supplied = _twins(pick="Alpha", pick_id="id-a")
     generated = {
