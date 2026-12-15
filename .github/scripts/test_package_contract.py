@@ -17,12 +17,20 @@ def pi_entries_valid(pi):
 
 
 def test_package():
-    package = json.loads((ROOT / "package.json").read_text())
-    plugin = json.loads((ROOT / "skills/.claude-plugin/plugin.json").read_text())
-    marketplace = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())
-    extension = json.loads((ROOT / "extensions/package.json").read_text())
-    lock = json.loads((ROOT / "extensions/package-lock.json").read_text())
-    skill = (ROOT / "skills/tiltrank/SKILL.md").read_text()
+    package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+    plugin = json.loads(
+        (ROOT / "skills/.claude-plugin/plugin.json").read_text(encoding="utf-8")
+    )
+    marketplace = json.loads(
+        (ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8")
+    )
+    extension = json.loads(
+        (ROOT / "extensions/package.json").read_text(encoding="utf-8")
+    )
+    lock = json.loads(
+        (ROOT / "extensions/package-lock.json").read_text(encoding="utf-8")
+    )
+    skill = (ROOT / "skills/tiltrank/SKILL.md").read_text(encoding="utf-8")
     version = re.search(r"^version: (.+)$", skill, re.M).group(1)
     versions = [
         version,
