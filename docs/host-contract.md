@@ -240,6 +240,12 @@ in-process only, and two processes writing one store concurrently are not
 supported (the chain and head checks detect the result, they do not prevent
 it).
 
+In-process dispatch is serialised per broker: every public `HostBroker`
+method runs under that broker's re-entrant lock, held across grant
+validation, reservation, consumption and effect application, so two threads
+holding the same grant or standing token cannot both apply it; the later
+call is denied.
+
 What this process knows is not durable lives in **one process-wide durability
 ledger**, keyed by the symlink-resolved path (so a store opened through an
 alias of the same directory shares it), and it is consulted in one place: the

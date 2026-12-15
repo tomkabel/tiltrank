@@ -2393,8 +2393,112 @@ def t_12b_publication_lock_and_fifo_links():
             assert (fifo_dir / link_name).is_symlink()
 
 
+def t_12a_concurrent_dispatch_applies_once() -> None:
+    """Two threads holding one grant (or one standing token): exactly one applies.
+
+    The first thread is parked inside the check-to-effect sequence (in the
+    observer's ``expected_state``, after the "not yet used" check and before
+    the grant is consumed). The second thread is released only once it has
+    either reached that same point (no serialisation: both would apply) or is
+    waiting on the broker's lock. No sleeps decide the outcome; timeouts only
+    stop a broken build from hanging.
+    """
+    import threading
+
+    timeout = 10.0
+
+    def race(tmp: Path, start_one) -> tuple[list[dict], int]:
+        broker, _store, obs, _clock = _make_broker(tmp)
+        first = threading.Event()
+        release = threading.Event()
+        second_progress = threading.Event()
+        applies = []
+        real_expected = obs.expected_state
+        real_apply = obs.apply
+
+        def expected_state(*args, **kwargs):
+            if threading.current_thread().name == "first":
+                first.set()
+                assert release.wait(timeout), "first thread never released"
+            else:
+                second_progress.set()
+            return real_expected(*args, **kwargs)
+
+        def apply(*args, **kwargs):
+            applies.append(threading.current_thread().name)
+            return real_apply(*args, **kwargs)
+
+        obs.expected_state = expected_state
+        obs.apply = apply
+
+        real_lock = getattr(broker, "_lock", None)
+        if real_lock is not None:
+
+            class Signalling:
+                def __enter__(self):
+                    if threading.current_thread().name == "second":
+                        second_progress.set()
+                    real_lock.acquire()
+                    return self
+
+                def __exit__(self, *exc):
+                    real_lock.release()
+                    return False
+
+            broker._lock = Signalling()
+
+        call = start_one(broker)
+        results: dict[str, dict] = {}
+
+        def worker(name: str) -> None:
+            try:
+                results[name] = call()
+            except Exception as exc:  # noqa: BLE001 - reported by the asserts
+                results[name] = {"status": "raised", "error": repr(exc)}
+
+        t1 = threading.Thread(target=worker, args=("first",), name="first")
+        t2 = threading.Thread(target=worker, args=("second",), name="second")
+        t1.start()
+        assert first.wait(timeout), "first thread never reached the effect path"
+        t2.start()
+        assert second_progress.wait(timeout), "second thread made no progress"
+        release.set()
+        t1.join(timeout)
+        t2.join(timeout)
+        assert not t1.is_alive() and not t2.is_alive(), "dispatch threads hung"
+        return [results["first"], results["second"]], len(applies)
+
+    with tempfile.TemporaryDirectory() as td:
+        def grant_call(broker):
+            grant = _freeze_confirm(broker)["grant"]
+            return lambda: broker.dispatch(
+                grant, operation="set", arguments={"value": 7}, target="setting"
+            )
+
+        results, applied = race(Path(td) / "grant", grant_call)
+        statuses = sorted(r["status"] for r in results)
+        assert applied == 1, (applied, results)
+        assert statuses == ["applied", "denied"], results
+
+        def standing_call(broker):
+            standing = broker.grant_standing(
+                "deploy-bot",
+                scope={"operations": ["set"], "targets": ["setting"]},
+                expires_at=5000.0,
+            )
+            return lambda: broker.dispatch_standing(
+                standing, operation="set", arguments={"value": 3}, target="setting"
+            )
+
+        results, applied = race(Path(td) / "standing", standing_call)
+        statuses = sorted(r["status"] for r in results)
+        assert applied == 1, (applied, results)
+        assert statuses == ["applied", "denied"], results
+
+
 def run() -> int:
     checks = [
+        ("12a concurrent dispatch applies once", t_12a_concurrent_dispatch_applies_once),
         ("12b publication lock + FIFO links", t_12b_publication_lock_and_fifo_links),
         ("12b head absence, publication, symlinks",
          t_12b_head_absence_publication_and_symlinks),

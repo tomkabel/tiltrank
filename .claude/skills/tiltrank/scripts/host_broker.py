@@ -1073,10 +1073,34 @@ def host_contract_mode(
     }
 
 
+def _serialised(method):
+    """Run a broker method under that broker's re-entrant lock.
+
+    Grant validation, reservation, consumption and effect application share
+    ``used``, ``pending``, ``standing_used`` and the decision table. Without
+    one lock across the whole check-to-effect sequence, two threads holding
+    the same grant could both pass the "not yet used" check and both apply.
+    Re-entrant, because ``reconcile`` and ``__init__`` call ``recover``.
+    """
+
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    run.__name__ = method.__name__
+    run.__qualname__ = method.__qualname__
+    run.__doc__ = method.__doc__
+    run.__wrapped__ = method
+    return run
+
+
 class HostBroker:
     """Freeze a decision, bind one confirmed pick to one effect, verify it."""
 
     def __init__(self, store: AuthorityStore, observer: MockObserver, clock=None):
+        # One lock per broker serialises every public state transition, so a
+        # grant or standing token applies at most once even under threads.
+        self._lock = threading.RLock()
         self.store = store
         self.observer = observer
         self.clock = clock if clock is not None else (lambda: 0.0)
@@ -1099,6 +1123,7 @@ class HostBroker:
         """
         return f"decision:{decision_id}"
 
+    @_serialised
     def recover(self) -> dict:
         """Re-establish authority from the store before any effect may run.
 
@@ -1181,6 +1206,7 @@ class HostBroker:
 
     # -- decision lifecycle ------------------------------------------------ #
 
+    @_serialised
     def freeze(
         self,
         actor: str,
@@ -1224,6 +1250,7 @@ class HostBroker:
         self.decisions[decision_id] = decision
         return self._decision_view(decision)
 
+    @_serialised
     def offer(self, decision_id: str) -> dict:
         """The host-observed offer: the exact revision and eligible set shown."""
         decision = self._require(decision_id)
@@ -1233,6 +1260,7 @@ class HostBroker:
         view["verdict"] = decision.get("verdict")
         return view
 
+    @_serialised
     def record_verdict(self, decision_id: str, verdict: dict) -> dict:
         """Record the scorer's typed verdict. Narration is not a verdict."""
         decision = self._require(decision_id)
@@ -1243,6 +1271,7 @@ class HostBroker:
         decision["verdict"] = json.loads(json.dumps(verdict))
         return self._decision_view(decision)
 
+    @_serialised
     def confirm(
         self,
         decision_id: str,
@@ -1327,6 +1356,7 @@ class HostBroker:
         self.grants[dedup_id] = dict(grant)
         return {"grant": dict(grant)}
 
+    @_serialised
     def cancel(self, decision_id: str) -> dict:
         decision = self._require(decision_id)
         decision["cancelled"] = True
@@ -1344,6 +1374,7 @@ class HostBroker:
         )
         return self._decision_view(decision)
 
+    @_serialised
     def revise(
         self,
         decision_id: str,
@@ -1372,6 +1403,7 @@ class HostBroker:
 
     # -- effects ----------------------------------------------------------- #
 
+    @_serialised
     def dispatch(
         self, grant: object, operation: str, arguments: dict, target: str
     ) -> dict:
@@ -1422,6 +1454,7 @@ class HostBroker:
             release=lambda: self.used.discard(stored["dedup_id"]),
         )
 
+    @_serialised
     def reconcile(self, reconcile_key: str, effect_id: str | None = None) -> dict:
         """Resolve a pending effect without ever applying it again.
 
@@ -1510,6 +1543,7 @@ class HostBroker:
             return self._finish(reconcile_key, pending, final_state, "observed")
         return self._finish(reconcile_key, pending, final_state, "receipt")
 
+    @_serialised
     def grant_standing(self, authority_id: str, scope: dict, expires_at: float) -> dict:
         """Explicit standing authority, scoped to operations and targets."""
         if not isinstance(authority_id, str) or not authority_id:
@@ -1537,6 +1571,7 @@ class HostBroker:
         self.standing[token] = dict(standing)
         return dict(standing)
 
+    @_serialised
     def dispatch_standing(
         self, standing: object, operation: str, arguments: dict, target: str
     ) -> dict:
