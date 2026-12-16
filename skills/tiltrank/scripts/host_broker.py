@@ -233,6 +233,7 @@ class _DurabilityLedger:
 
     def __init__(self) -> None:
         self.dirs: set[str] = set()
+        self.construction_lock = threading.Lock()
         self._rows: dict[str, set[str]] = {}
         self._entries: set[str] = set()
         self._locks: dict[str, threading.RLock] = {}
@@ -294,31 +295,32 @@ def _make_dirs_durable(directory: Path) -> None:
     process) stays unconfirmed: its parent is synced again on every later
     construction until one succeeds, and the failure is raised meanwhile, so
     no store treats an unconfirmed directory as durable. Directories that
-    already existed and were never unconfirmed are left alone.
+    already existed and were never unconfirmed are left alone. Construction
+    is serialized within this process, including across different leaves.
     """
-    directory = _resolved(directory)
-    missing: list[Path] = []
-    probe = directory
-    while not probe.exists():
-        missing.append(probe)
-        if probe.parent == probe:
-            break
-        probe = probe.parent
-    for entry in reversed(missing):
-        try:
-            os.mkdir(entry)
-        except FileExistsError:
-            if not entry.is_dir():
-                raise
-        _LEDGER.dirs.add(_path_key(entry))
-    # Deepest first, over the whole existing chain, so an unconfirmed ancestor
-    # created by an earlier, failed construction is retried as well.
-    for entry in [directory, *directory.parents]:
-        key = _path_key(entry)
-        if key not in _LEDGER.dirs:
-            continue
-        _fsync_dir(entry.parent)  # raises: the entry stays unconfirmed
-        _LEDGER.dirs.discard(key)
+    with _LEDGER.construction_lock:
+        directory = _resolved(directory)
+        missing: list[Path] = []
+        probe = directory
+        while not probe.exists():
+            missing.append(probe)
+            if probe.parent == probe:
+                break
+            probe = probe.parent
+        for entry in reversed(missing):
+            try:
+                os.mkdir(entry)
+            except FileExistsError:
+                if not entry.is_dir():
+                    raise
+            _LEDGER.dirs.add(_path_key(entry))
+        # Deepest first, including ancestors left unconfirmed by a failure.
+        for entry in [directory, *directory.parents]:
+            key = _path_key(entry)
+            if key not in _LEDGER.dirs:
+                continue
+            _fsync_dir(entry.parent)  # raises: the entry stays unconfirmed
+            _LEDGER.dirs.discard(key)
 
 
 _FSYNC_UNSUPPORTED = frozenset(

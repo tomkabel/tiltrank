@@ -1896,6 +1896,89 @@ def t_12b_sync_failures_are_process_wide() -> None:
         assert got["store_verified"] is False and broker.store_ok is False, got
 
 
+def t_12b_concurrent_directory_construction() -> None:
+    import threading
+
+    import host_broker
+    from host_broker import AuthorityStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        shared = root / "shared"
+        alias = root / "alias"
+        try:
+            alias.symlink_to(root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            alias = root
+        created, release, attempted, finished = (threading.Event() for _ in range(4))
+        real_mkdir, real_sync = host_broker.os.mkdir, host_broker._fsync_dir
+        real_lock = host_broker._LEDGER.construction_lock
+        outcomes = {}
+        sync_failures = []
+
+        class SignallingLock:
+            def __enter__(self):
+                if threading.current_thread().name == "sibling":
+                    attempted.set()
+                real_lock.acquire()
+
+            def __exit__(self, *args):
+                real_lock.release()
+
+        def mkdir(path, *args, **kwargs):
+            real_mkdir(path, *args, **kwargs)
+            if Path(path) == shared:
+                created.set()
+                if not release.wait(5):
+                    raise AssertionError("constructor was not released")
+
+        def sync(path):
+            if Path(path) == root:
+                sync_failures.append(path)
+                raise OSError("injected shared ancestor sync failure")
+            real_sync(path)
+
+        def construct(name, path):
+            try:
+                store = AuthorityStore(path / "receipts.log", secret=b"secret")
+                store.append({"kind": "event", "event": "note", "dedup_id": name})
+                outcomes[name] = "writable"
+            except OSError:
+                outcomes[name] = "sync failed"
+            finally:
+                if name == "sibling":
+                    finished.set()
+
+        host_broker.os.mkdir, host_broker._fsync_dir = mkdir, sync
+        host_broker._LEDGER.construction_lock = SignallingLock()
+        first = threading.Thread(target=construct, args=("first", shared / "a"))
+        sibling = threading.Thread(
+            name="sibling", target=construct, args=("sibling", alias / "shared" / "b")
+        )
+        try:
+            first.start()
+            assert created.wait(5), "first constructor did not create ancestor"
+            sibling.start()
+            assert attempted.wait(5), "sibling did not attempt construction"
+            returned_early = finished.is_set()
+        finally:
+            release.set()
+            first.join(5)
+            if sibling.ident is not None:
+                sibling.join(5)
+            host_broker.os.mkdir, host_broker._fsync_dir = real_mkdir, real_sync
+            host_broker._LEDGER.construction_lock = real_lock
+        assert not first.is_alive() and not sibling.is_alive(), "constructor hung"
+        assert not returned_early, "sibling returned before shared ancestor was registered"
+        assert outcomes == {"first": "sync failed", "sibling": "sync failed"}, outcomes
+        assert len(sync_failures) == 2, sync_failures
+        assert host_broker._path_key(shared) in host_broker._LEDGER.dirs
+        retried = AuthorityStore(alias / "shared" / "b" / "receipts.log", secret=b"secret")
+        retried.append({"kind": "event", "event": "note", "dedup_id": "retry"})
+        assert retried.verify()
+        assert host_broker._path_key(shared) not in host_broker._LEDGER.dirs
+
+
 def t_12b_one_durability_ledger() -> None:
     """Round-8: one process-wide ledger, keyed by resolved path, consulted by
     the verified snapshot. Covers symlink aliases, directories registered one
@@ -2499,6 +2582,7 @@ def t_12a_concurrent_dispatch_applies_once() -> None:
 
 def run() -> int:
     checks = [
+        ("12b concurrent directory construction", t_12b_concurrent_directory_construction),
         ("12a concurrent dispatch applies once", t_12a_concurrent_dispatch_applies_once),
         ("12b publication lock + FIFO links", t_12b_publication_lock_and_fifo_links),
         ("12b head absence, publication, symlinks",
