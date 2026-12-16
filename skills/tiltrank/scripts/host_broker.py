@@ -376,20 +376,57 @@ class AuthorityStore:
         return _LEDGER.lock(self.path.parent)
 
     @staticmethod
-    def _open_target(path: Path) -> bool:
-        """False when ``path`` is absent; True for a regular file. Raises
-        OSError for a symlink or any other file type, checked with ``lstat``
-        before anything opens it, so a symlink to a FIFO (or a FIFO itself)
-        can never block a read."""
+    def _open_regular(path: Path, flags: int, mode: int = 0o666) -> int | None:
+        """Open one regular file and keep the validated descriptor for I/O."""
+        safe_flags = flags
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        nonblock = getattr(os, "O_NONBLOCK", 0)
+        safe_flags |= nofollow | nonblock | getattr(os, "O_BINARY", 0)
+        if not nofollow:
+            try:
+                if stat.S_ISLNK(os.lstat(path).st_mode):
+                    raise OSError(errno.ELOOP, "refusing to open a symlink", str(path))
+            except FileNotFoundError:
+                if not flags & os.O_CREAT:
+                    return None
         try:
-            mode = os.lstat(path).st_mode
+            fd = os.open(path, safe_flags, mode)
         except FileNotFoundError:
-            return False
-        if stat.S_ISLNK(mode):
-            raise OSError(errno.ELOOP, "refusing to open a symlink", str(path))
-        if not stat.S_ISREG(mode):
-            raise OSError(errno.EINVAL, "not a regular file", str(path))
-        return True
+            return None
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                raise OSError(errno.EINVAL, "not a regular file", str(path))
+            if not nofollow:
+                # shortcut: post-open checks cannot make no-follow atomic; use
+                # a platform API with atomic no-follow semantics if required.
+                current = os.lstat(path)
+                if not stat.S_ISREG(current.st_mode) or (
+                    current.st_dev,
+                    current.st_ino,
+                ) != (opened.st_dev, opened.st_ino):
+                    raise OSError(errno.ELOOP, "path changed during open", str(path))
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    @classmethod
+    def _read_regular(cls, path: Path) -> tuple[bool, str]:
+        fd = cls._open_regular(path, os.O_RDONLY)
+        if fd is None:
+            return False, ""
+        try:
+            return True, cls._read_fd(fd)
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _read_fd(fd: int) -> str:
+        chunks = []
+        while data := os.read(fd, 65536):
+            chunks.append(data)
+        return b"".join(chunks).decode("utf-8")
 
     @property
     def _unsynced(self) -> set[str]:
@@ -441,7 +478,15 @@ class AuthorityStore:
         if self._file_symlinks():
             raise OSError("refusing to replace a symlinked head")
         try:
-            with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+            fd = self._open_regular(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+            if fd is None:
+                raise FileNotFoundError(tmp)
+            try:
+                handle = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+            except BaseException:
+                os.close(fd)
+                raise
+            with handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -497,9 +542,9 @@ class AuthorityStore:
         is the same recognisable one-row lag as any later one.
         """
         try:
-            if not self._open_target(self.head_path):
+            present, raw = self._read_regular(self.head_path)
+            if not present:
                 return "absent", None
-            raw = self.head_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return "absent", None
         except (OSError, ValueError):
@@ -540,10 +585,11 @@ class AuthorityStore:
     def _read_text(self) -> str:
         """The whole log. Raises OSError or UnicodeDecodeError when unreadable;
         every caller that answers from the log treats that as unverified.
-        A symlinked or non-regular log raises before it is opened."""
-        if not self._open_target(self.path):
+        A symlinked or non-regular log raises before its contents are read."""
+        present, text = self._read_regular(self.path)
+        if not present:
             return ""
-        return self.path.read_text(encoding="utf-8")
+        return text
 
     def _try_read_text(self) -> str | None:
         """The whole log, or None when it cannot be read or decoded."""
@@ -593,9 +639,11 @@ class AuthorityStore:
         log, its directory entry synced) before the head that names it is
         published, and the head's own rename is synced in its directory.
 
-        A symlinked log or head is refused (``committed=False``,
-        ``unverified=True``) before either is opened, so a link to a FIFO
-        cannot block. The store directory's lock is held for the whole append.
+        Symlinks and non-regular files are refused (``committed=False``,
+        ``unverified=True``); opened descriptors are checked before content is
+        read, and nonblocking open flags prevent a FIFO from waiting for a
+        peer where the platform supports them. The store directory's lock is
+        held for the whole append.
         """
         if not isinstance(event, dict):
             raise ValueError(f"event must be an object, got {event!r}")
@@ -609,13 +657,30 @@ class AuthorityStore:
             return self._append_locked(event)
 
     def _append_locked(self, event: dict) -> dict:
+        handle = None
+        fd = None
         try:
             body = {
                 k: v for k, v in event.items() if k not in ("payload_digest", "mac")
             }
-            created = not self._open_target(self.path)
-            text = self._read_text()
+            fd = self._open_regular(self.path, os.O_RDWR | os.O_APPEND)
+            created = fd is None
+            if fd is None:
+                text = ""
+            else:
+                try:
+                    handle = os.fdopen(fd, "r+", encoding="utf-8", newline="")
+                    fd = None
+                except BaseException:
+                    os.close(fd)
+                    fd = None
+                    raise
+                text = self._read_fd(handle.fileno())
         except Exception as exc:  # noqa: BLE001 - unreadable: nothing was learned
+            if fd is not None:
+                os.close(fd)
+            if handle is not None:
+                handle.close()
             raise StoreAppendError(
                 f"append not started: {exc}", committed=False
             ) from exc
@@ -646,6 +711,8 @@ class AuthorityStore:
                     raise ValueError("log does not verify against its signed head")
                 prev = chain[-1]["payload_digest"]
         except Exception as exc:  # noqa: BLE001 - refused before writing
+            if handle is not None:
+                handle.close()
             raise StoreAppendError(
                 f"append refused: {exc}", committed=False, unverified=True
             ) from exc
@@ -660,19 +727,43 @@ class AuthorityStore:
             record["payload_digest"] = payload_digest
             record["mac"] = self._mac(payload_digest, prev)
             line = json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
-            handle = self.path.open("a", encoding="utf-8", newline="\n")
+            if handle is None:
+                fd = self._open_regular(
+                    self.path,
+                    os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL,
+                )
+                if fd is None:
+                    raise FileNotFoundError(self.path)
+                try:
+                    handle = os.fdopen(fd, "a", encoding="utf-8", newline="\n")
+                    fd = None
+                except BaseException:
+                    os.close(fd)
+                    fd = None
+                    raise
         except Exception as exc:  # noqa: BLE001 - nothing was written yet
+            if fd is not None:
+                os.close(fd)
+            if handle is not None:
+                handle.close()
             raise StoreAppendError(
                 f"append not started: {exc}", committed=False
             ) from exc
         try:
-            with handle:
-                handle.write(line)
-                # The row must be durable before the head names it, or a crash
-                # could leave a signed head over a row the disk never kept.
-                handle.flush()
-                os.fsync(handle.fileno())
+            handle.write(line)
+            # The row must be durable before the head names it, or a crash
+            # could leave a signed head over a row the disk never kept.
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+            handle = None
         except Exception as exc:  # noqa: BLE001 - the row may be on disk
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:  # noqa: BLE001 - the write is already uncertain
+                    pass
+                handle = None
             _LEDGER.row_unsynced(self.path, record["payload_digest"])
             raise StoreAppendError(f"append uncertain: {exc}", committed=None) from exc
         if created:
@@ -874,9 +965,28 @@ class AuthorityStore:
     def _repair_head_locked(self) -> bool:
         if self.verify():
             return True
-        text = self._try_read_text()
-        if text is None:
-            return False  # unreadable: nothing is known, nothing is written
+        fd = None
+        handle = None
+        try:
+            fd = self._open_regular(self.path, os.O_RDWR | os.O_APPEND)
+            if fd is None:
+                text = ""
+            else:
+                handle = os.fdopen(fd, "r+", encoding="utf-8", newline="")
+                fd = None
+                text = self._read_fd(handle.fileno())
+        except (OSError, UnicodeDecodeError, ValueError):
+            if fd is not None:
+                os.close(fd)
+            if handle is not None:
+                handle.close()
+            return False
+        if handle is None:
+            return self._repair_head_from_log(text, None)
+        with handle:
+            return self._repair_head_from_log(text, handle)
+
+    def _repair_head_from_log(self, text: str, handle) -> bool:
         chain = self._chain_of(self._split(text))
         if chain is None:
             return False
@@ -927,25 +1037,16 @@ class AuthorityStore:
             return False
         if self._file_symlinks():
             return False
-        try:
-            # Same ordering as append(): the row (and any restored delimiter)
-            # is made durable before a head is published over it. The row may
-            # have been written by a process whose own fsync failed or never
-            # ran, so the sync is issued here, through a fresh descriptor,
-            # whether or not the framing needed repair. See the durability
-            # note in docs/host-contract.md for what this can and cannot prove.
-            handle = self.path.open("a", encoding="utf-8", newline="\n")
-        except OSError:
-            # Opening failed: nothing was written and no sync of the row was
-            # attempted, so nothing about its durability was learned. The
-            # row stays eligible; a later repair retries from the open.
+        if handle is None:
             return False
         try:
-            with handle:
-                if not self._framed(text):
-                    handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
+            # The validated descriptor stays open from the read through the
+            # durability sync; the row is never reopened by path for repair.
+            if not self._framed(text):
+                handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
         except OSError:
             # The same rule as append(): once a sync of this row has failed, a
             # later one that succeeds proves nothing, so no store in this
