@@ -1,6 +1,8 @@
 """Checks for the installer help snapshot's no-credit and drift behavior."""
 
 import unittest
+from pathlib import PureWindowsPath
+from unittest import mock
 
 import install_claims as claims
 
@@ -73,6 +75,15 @@ class InstallClaimsTest(unittest.TestCase):
         gate = claims.phase_gate([], missing)
         self.assertEqual(gate["status"], "unverified")
         self.assertEqual(gate["blocking_commands"], ["docs/install-review/install.md: document missing (skip)"])
+
+    def test_document_keys_use_posix_separators_on_windows_paths(self):
+        # `documents`, GATE_DOCS and the revision record share one key form; a
+        # backslash key would silently drop the guide from the blocking list.
+        root = PureWindowsPath("C:/repo")
+        with mock.patch.object(claims, "ROOT", root):
+            keys = {claims.doc_key(root / "docs/install-review/install.md")}
+        self.assertEqual(keys, {"docs/install-review/install.md"})
+        self.assertLessEqual(keys, claims.GATE_DOCS)
 
     def test_shell_segments(self):
         text = "```sh\n  hermes skills list &&\n    pi list; claude plugin list\n```"

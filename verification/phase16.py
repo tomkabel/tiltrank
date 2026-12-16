@@ -16,6 +16,14 @@ S = SKILL / "scripts"
 sys.path[:0] = [str(S), str(S / "eval")]
 FAILURES: list[str] = []
 
+# The Phase 16 run at 0806f6a, as docs/phase16-evidence.md records it (digests
+# of the LF bytes). History: none of these files is unchanged today.
+ORIGINAL_RUN = {
+    "scripts/eval/qualification.py": "e37be3549a22a3f945f19cb0dc7e4f2ae2b7d78145085b2268ebaa0afba95549",
+    "docs/release-qualification.md": "acb05eb1431bd9efeeb852a521a13a2dc6aea19d6c885e17cf505177efc78cb6",
+    "verification/phase16.py": "89679e43e875a3f80af5a9f11d09775982760f84ded5ebae19f7117c4816381b",
+}
+
 
 def check(name: str, fn) -> None:
     try:
@@ -279,15 +287,22 @@ def t_16e_evidence_digest_binds_the_verifier() -> None:
     import re
 
     doc = (ROOT / "docs/phase16-evidence.md").read_text(encoding="utf-8")
+    row = re.compile(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$", re.M)
+    original = doc.split("### Original run", 1)[1].split("### Current verifier", 1)[0]
     current = doc.split("### Current verifier", 1)[1].split("\n## ", 1)[0]
-    rows = dict(re.findall(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$", current, re.M))
-    assert set(rows) == {"verification/phase16.py"}, rows
+    # The original run is history, so its three file/digest pairs are pinned to
+    # the recorded values; the files themselves are not hashed (see the docstring).
+    recorded_original = row.findall(original)
+    assert len(recorded_original) == len(ORIGINAL_RUN), recorded_original
+    assert dict(recorded_original) == ORIGINAL_RUN, recorded_original
+    # Exactly one data row: a stale row ahead of the right one must not be
+    # silently dropped by dict().
+    rows = row.findall(current)
+    assert [name for name, _ in rows] == ["verification/phase16.py"], rows
     data = (ROOT / "verification/phase16.py").read_bytes().replace(b"\r\n", b"\n")
     actual = hashlib.sha256(data).hexdigest()
-    recorded = rows["verification/phase16.py"]
+    recorded = rows[0][1]
     assert actual == recorded, f"evidence records {recorded}, file is {actual}"
-    original = doc.split("### Original run", 1)[1].split("### Current verifier", 1)[0]
-    assert "89679e43e875a3f80af5a9f11d09775982760f84ded5ebae19f7117c4816381b" in original
 
 
 def run() -> int:

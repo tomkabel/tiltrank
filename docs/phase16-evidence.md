@@ -35,11 +35,13 @@ None of these files is unchanged since that run:
 
 | File | SHA-256 |
 |---|---|
-| `verification/phase16.py` | `0654ed5d81cc7bc242a84a9806ccb63fd3603d296c6067a96903a32be9ba0a20` |
+| `verification/phase16.py` | `45519718c6fa8a67f90bac6aa5e43301c2014aa8985680f608aa3702bc7917bb` |
 
 Check 16e recomputes this digest (CRLF folded to LF) and fails when the
 verifier no longer matches it: re-run the verifier and update the table in the
-same commit. Only the verifier is bound. Binding `qualification.py` too would
+same commit. It also pins the three original-run file/digest pairs above to
+their recorded values (the files themselves are not hashed) and requires
+exactly one data row under "Current verifier". Only the verifier is bound. Binding `qualification.py` too would
 make every phase 16 case in `verification/mutation_selftest.py` go red through
 the digest check rather than the behaviour it mutates. Current verification:
 `verification/phase16.py` is **5/5**.

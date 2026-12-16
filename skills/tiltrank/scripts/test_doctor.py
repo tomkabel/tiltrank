@@ -60,6 +60,8 @@ class DoctorTests(unittest.TestCase):
                     (package / "package.json").write_text(
                         '{"name":"tiltrank"}', encoding="utf-8"
                     )
+                    (package / "extensions").mkdir(exist_ok=True)
+                    (package / "extensions/tiltrank.ts").touch()
                     (root / "settings.json").write_text(
                         json.dumps({"packages": [str(package)]}), encoding="utf-8"
                     )
@@ -260,6 +262,8 @@ class DoctorTests(unittest.TestCase):
                     (package / "package.json").write_text(
                         '{"name":"tiltrank"}', encoding="utf-8"
                     )
+                    (package / "extensions").mkdir()
+                    (package / "extensions/tiltrank.ts").touch()
                     settings.write_text(
                         json.dumps({"packages": [str(package), str(extension)]}),
                         encoding="utf-8",
@@ -571,6 +575,138 @@ class DoctorTests(unittest.TestCase):
         self.assertNotIn("source_unresolved", codes)
         self.assertIn("missing_skill", codes)
         self.assertNotIn("missing_extension", codes)
+
+    def test_pi_exact_entries_never_match_a_bare_file_name(self):
+        # `+`/`-` name a path (package-relative or absolute), not a file name;
+        # only globs may match the basename.
+        for entry, loads in (
+            ("-tiltrank.ts", True),
+            ("-extensions/tiltrank.ts", False),
+            ("-./extensions/tiltrank.ts", False),
+        ):
+            with self.subTest(entry=entry):
+                report, _ = self.pi_package(extensions=[entry])
+                self.assertEqual("missing_extension" in self.codes(report), not loads)
+        absolute = str(self.home / "pkg/extensions/tiltrank.ts")
+        report, _ = self.pi_package(extensions=["-" + absolute])
+        self.assertIn("missing_extension", self.codes(report))
+        # A glob still matches the basename, so `!tiltrank.ts` excludes it.
+        report, _ = self.pi_package(extensions=["*.ts", "!tiltrank.ts"])
+        self.assertIn("missing_extension", self.codes(report))
+        # `+skill-name` is not an exact path either; the skill directory is.
+        for entry, loads in (("+tiltrank", False), ("+skills/tiltrank", True)):
+            with self.subTest(entry=entry):
+                report, has_skill = self.pi_package(
+                    autoload=False,
+                    skills=[entry],
+                    extensions=["+extensions/tiltrank.ts"],
+                )
+                self.assertEqual(has_skill, loads)
+
+    def test_pi_autoload_false_loads_only_what_an_entry_enables(self):
+        ext = "+extensions/tiltrank.ts"
+        for filters, skill_loads, extension_loads in (
+            ({}, False, False),
+            ({"skills": [], "extensions": []}, False, False),
+            ({"skills": ["skills/*"], "extensions": [ext]}, True, True),
+            ({"skills": ["+skills/tiltrank"], "extensions": [ext]}, True, True),
+            ({"skills": ["!skills/tiltrank"], "extensions": [ext]}, False, True),
+            ({"skills": ["-skills/tiltrank"], "extensions": [ext]}, False, True),
+            # Entries apply in order and the last match wins.
+            (
+                {"skills": ["skills/*", "-skills/tiltrank"], "extensions": [ext]},
+                False,
+                True,
+            ),
+            (
+                {
+                    "skills": ["-skills/tiltrank", "+skills/tiltrank"],
+                    "extensions": [ext],
+                },
+                True,
+                True,
+            ),
+            (
+                {"skills": ["skills/*"], "extensions": ["extensions/*.ts", "!*.ts"]},
+                True,
+                False,
+            ),
+        ):
+            with self.subTest(filters=filters):
+                report, has_skill = self.pi_package(autoload=False, **filters)
+                codes = self.codes(report)
+                self.assertEqual(has_skill, skill_loads)
+                self.assertEqual("missing_extension" in codes, not extension_loads)
+        # Without autoload:false the same empty filter loads everything.
+        report, has_skill = self.pi_package()
+        self.assertTrue(has_skill)
+        self.assertEqual(self.codes(report), set())
+        # autoload:false on a remote package leaves nothing to resolve either.
+        (self.home / ".pi/agent/settings.json").write_text(
+            json.dumps({"packages": [{"source": "npm:tiltrank", "autoload": False}]}),
+            encoding="utf-8",
+        )
+        codes = self.codes(self.report("pi"))
+        self.assertNotIn("source_unresolved", codes)
+        self.assertIn("missing_extension", codes)
+
+    def test_invalid_pi_glob_is_a_config_error_not_a_crash(self):
+        self.skill(self.home / "other-host/skills/tiltrank")
+        for field in ("skills", "extensions"):
+            with self.subTest(field=field):
+                report, _ = self.pi_package(**{field: ["skills/[z-a]"]})
+                issues = [i for i in report["issues"] if i["code"] == "config_error"]
+                self.assertEqual(len(issues), 1)
+                self.assertIn("[z-a]", issues[0]["recovery"])
+        # Other hosts are still inspected and printed.
+        self.skill(self.home / ".claude/skills/tiltrank")
+        out = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["doctor", "--host", "all", "--json"]),
+            patch.dict(
+                os.environ,
+                {
+                    "HOME": str(self.home),
+                    "USERPROFILE": str(self.home),
+                    "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
+                    "PI_CODING_AGENT_DIR": str(self.home / ".pi/agent"),
+                    "HERMES_HOME": str(self.home / ".hermes"),
+                },
+            ),
+            contextlib.redirect_stdout(out),
+        ):
+            doctor.main()
+        self.assertEqual(
+            set(json.loads(out.getvalue())["hosts"]), {"claude", "hermes", "pi"}
+        )
+
+    def test_pi_extension_file_must_exist_in_a_local_package(self):
+        report, _ = self.pi_package()
+        self.assertEqual(self.codes(report), set())
+        (self.home / "pkg/extensions/tiltrank.ts").unlink()
+        report, has_skill = self.pi_package()
+        self.assertTrue(has_skill)
+        self.assertIn("missing_extension", self.codes(report))
+
+    def test_hermes_external_dir_listed_twice_is_one_discovery(self):
+        external = self.skill(self.home / "external/tiltrank")
+        root = self.home / ".hermes"
+        root.mkdir()
+        (root / "config.yaml").write_text(
+            f"skills:\n  external_dirs:\n    - {external.parent}\n"
+            f"    - {external.parent}/\n    - {external.parent}/../external\n",
+            encoding="utf-8",
+        )
+        report = self.report("hermes")
+        self.assertEqual(self.codes(report), set())
+        self.assertEqual(len(report["candidates"]), 1)
+        # The same skill reached through two different directories still is one.
+        other = self.skill(self.home / "other/tiltrank")
+        (root / "config.yaml").write_text(
+            f"skills:\n  external_dirs: [{external.parent}, {other.parent}]\n",
+            encoding="utf-8",
+        )
+        self.assertIn("duplicate_discovery", self.codes(self.report("hermes")))
 
 
 if __name__ == "__main__":

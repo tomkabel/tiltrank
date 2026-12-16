@@ -13,7 +13,29 @@ from pathlib import Path
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "test.yml"
 JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-RUN = re.compile(r"^(\s*)(?:- )?run:\s*(.*)$")
+RUN = re.compile(r"^(\s*)(- )?run:\s*(.*)$")
+RUNS_ON = re.compile(r"^(\s*)runs-on:\s*(.*)$")
+# A YAML block-scalar header: `|` or `>`, an optional chomping (+/-) and
+# indentation (1-9) indicator in either order, then an optional comment.
+BLOCK_HEADER = re.compile(r"^[|>](?:[+-][1-9]?|[1-9][+-]?)?\s*(?:#.*)?$")
+
+
+def runs_on_windows(body: list[tuple[int, str]], index: int) -> bool:
+    """Whether the `runs-on:` at body[index] names Windows.
+
+    Reads the one-line form (`runs-on: windows-latest`, a flow list or an
+    expression) and the block forms, where the value sits on the lines indented
+    deeper than the key (`- windows-latest`, `labels: ...`).
+    """
+    match = RUNS_ON.match(body[index][1])
+    assert match
+    key_indent = len(match.group(1))
+    value = [match.group(2)]
+    for _, line in body[index + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= key_indent:
+            break
+        value.append(line)
+    return "windows" in " ".join(value).lower()
 
 
 def offenders(text: str) -> list[str]:
@@ -32,13 +54,18 @@ def offenders(text: str) -> list[str]:
             current = None
     found = []
     for job, body in jobs.items():
-        if not any("runs-on:" in ln and "windows" in ln for _, ln in body):
+        if not any(
+            RUNS_ON.match(ln) and runs_on_windows(body, i)
+            for i, (_, ln) in enumerate(body)
+        ):
             continue
         for index, (number, line) in enumerate(body):
             match = RUN.match(line)
-            if not match or match.group(2).strip() not in {"|", "|-", ">", ">-"}:
+            if not match or not BLOCK_HEADER.match(match.group(3).strip()):
                 continue
-            indent = len(match.group(1))
+            # The `run` key's own column: a `- run:` step starts two columns
+            # to the left of it, and sibling keys (`env:`) sit in that column.
+            indent = len(match.group(1)) + (2 if match.group(2) else 0)
             commands = 0
             for _, nxt in body[index + 1 :]:
                 if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
@@ -78,9 +105,83 @@ GOOD = """jobs:
 """
 
 
+# Each of these hides a second command from the pwsh exit-code rule.
+BAD_SHAPES = {
+    "block-list runs-on": """jobs:
+  win:
+    runs-on:
+      - windows-latest
+    steps:
+      - run: |
+          python a.py
+          python b.py
+""",
+    "comment after the header": """jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - run: | # two checks
+          python a.py
+          python b.py
+""",
+    "keep chomping": """jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - run: |+
+          python a.py
+          python b.py
+""",
+    "dash step with env after two commands": """jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - run: |
+          python a.py
+          python b.py
+        env:
+          X: "1"
+""",
+}
+
+# One command per step, in the shapes the checker must not trip over.
+GOOD_SHAPES = {
+    "dash step, one command, then env": """jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - run: |
+          python a.py
+        env:
+          X: "1"
+""",
+    "block-list runs-on, one command": """jobs:
+  win:
+    runs-on:
+      - windows-latest
+    steps:
+      - run: | # one check
+          python a.py
+""",
+    "linux job in block-list form": """jobs:
+  lin:
+    runs-on:
+      - ubuntu-latest
+    steps:
+      - run: |
+          python a.py
+          python b.py
+""",
+}
+
+
 def main() -> int:
     assert offenders(BAD) == ["win:6"], offenders(BAD)
     assert offenders(GOOD) == [], offenders(GOOD)
+    for name, text in BAD_SHAPES.items():
+        assert len(offenders(text)) == 1, (name, offenders(text))
+    for name, text in GOOD_SHAPES.items():
+        assert offenders(text) == [], (name, offenders(text))
     found = offenders(WORKFLOW.read_text(encoding="utf-8"))
     if found:
         print("multi-command run blocks in Windows jobs (pwsh hides all but")

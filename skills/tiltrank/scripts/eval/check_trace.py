@@ -1065,14 +1065,19 @@ def _without_rubric_stdin(cmd: str) -> str:
     Those bodies are the JSON the skill pipes in; a question that mentions the
     script path is data, not an invocation. The `<<` line, which carries the
     script argument, stays. A heredoc fed to anything else (`bash <<EOF`) is
-    kept, since its body may run.
+    kept, since its body may run, and so is an unquoted one whose body holds a
+    command substitution.
     """
     text = cmd.replace("\\\n", " ")
 
     def heredoc(m: re.Match) -> str:
         start = text.rfind("\n", 0, m.start()) + 1
         line = f"{text[start : m.start()]}<< {m.group(2)}{m.group(3)}"
-        if _heredoc_feeds_rubric(line):
+        # An unquoted delimiter expands $(...) and backticks inside the body,
+        # so a script path there runs; only a literal body is data.
+        if _heredoc_feeds_rubric(line) and (
+            m.group(1) or not _SUBST_RE.search(m.group(4))
+        ):
             return f"<< {m.group(2)}{m.group(3)}"
         return m.group(0)
 

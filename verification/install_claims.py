@@ -45,10 +45,16 @@ def text_at(revision, rel):
     return result.stdout if result is not None and result.returncode == 0 else None
 
 
+def doc_key(path):
+    """The key a document has in `documents`, `GATE_DOCS` and the revision
+    record: its repo-relative path with POSIX separators on every platform."""
+    return path.relative_to(ROOT).as_posix()
+
+
 def reviewed_revision():
     """Identify the bytes the `documents` rows were checked against."""
     head = git("rev-parse", "HEAD")
-    names = [str(path.relative_to(ROOT)) for path in DOCS]
+    names = [doc_key(path) for path in DOCS]
     status = git("status", "--porcelain", "--", *names)
     return {
         "head": head.stdout.strip() if head is not None and head.returncode == 0 else None,
@@ -232,7 +238,7 @@ def main():
         return help_cache[key]
 
     for path in DOCS:
-        name = str(path.relative_to(ROOT))
+        name = doc_key(path)
         checks[name] = ([check_command(command, snapshots, cached_help) for command in snippets(path.read_text())]
                         if path.exists() else [{"status": "skip", "reason": "document missing"}])
     baseline = {}

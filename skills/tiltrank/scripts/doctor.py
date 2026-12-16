@@ -412,8 +412,16 @@ def _norm_pattern(pattern: str) -> str:
     return posixpath.normpath(pattern) if pattern else pattern
 
 
+class PiFilterError(ValueError):
+    """A packages[] filter pattern that cannot be compiled into a matcher."""
+
+    def __init__(self, pattern: str, cause: Exception) -> None:
+        super().__init__(f"invalid pattern {pattern!r}: {cause}")
+        self.pattern = pattern
+
+
 def _filter_subjects(root: pathlib.Path | None, rel: str) -> list[str]:
-    """The strings pi matches a resource against: its path relative to the
+    """The strings pi matches a glob against: a resource's path relative to the
     package root, its basename and its absolute path; for a skill's SKILL.md
     also the same three for the skill directory."""
     subjects = [rel, posixpath.basename(rel)]
@@ -427,28 +435,66 @@ def _filter_subjects(root: pathlib.Path | None, rel: str) -> list[str]:
     return subjects
 
 
-def _pi_filter_admits(patterns, root: pathlib.Path | None, rel: str) -> bool:
+def _exact_subjects(root: pathlib.Path | None, rel: str) -> set[str]:
+    """The strings a `+path`/`-path` entry may name: the package-relative and the
+    absolute path (a skill's directory too), never a bare file name."""
+    subjects = [rel]
+    if root is not None:
+        subjects.append((root / rel).as_posix())
+    if posixpath.basename(rel) == "SKILL.md":
+        parent = posixpath.dirname(rel)
+        subjects.append(parent)
+        if root is not None:
+            subjects.append((root / parent).as_posix())
+    return {s.removeprefix("./") for s in subjects}
+
+
+def _pi_filter_admits(
+    patterns, root: pathlib.Path | None, rel: str, autoload: bool = True
+) -> bool:
     """Whether a packages[] object-form filter lets pi load one resource.
 
-    Mirrors pi's `applyPatterns` for a single file: an absent filter loads
-    everything; `[]` loads nothing; plain patterns select (all, when there are
-    none); `!glob` excludes; `+path` force-includes an exact path; `-path`
-    force-excludes one, last and strongest.
+    With autoload on, mirrors pi's `applyPatterns` for a single file: an absent
+    filter loads everything; `[]` loads nothing; plain patterns select (all,
+    when there are none); `!glob` excludes; `+path` force-includes an exact
+    path; `-path` force-excludes one, last and strongest.
+
+    With `autoload: false` the package contributes nothing of its own, so a
+    resource loads only when an entry enables it (pi's
+    `applyAutoloadDisabledPatterns`): entries apply in order, the last one that
+    matches wins, and `!`/`-` entries only ever switch a resource off.
+
+    Raises :class:`PiFilterError` for a pattern that is not a valid glob.
     """
     if patterns is None:
-        return True
+        return autoload
     if not patterns:
         return False
     subjects = _filter_subjects(root, rel)
-    exact = {s.removeprefix("./") for s in subjects}
+    exact = _exact_subjects(root, rel)
 
     def globbed(globs: list[str]) -> bool:
-        return any(
-            _glob_regex(_norm_pattern(g)).match(s) for g in globs for s in subjects
-        )
+        for glob in globs:
+            try:
+                matcher = _glob_regex(_norm_pattern(glob))
+            except re.error as exc:
+                raise PiFilterError(glob, exc) from exc
+            if any(matcher.match(s) for s in subjects):
+                return True
+        return False
 
     def exactly(paths: list[str]) -> bool:
         return any(_norm_pattern(p.removeprefix("./")) in exact for p in paths)
+
+    if not autoload:
+        enabled = False
+        for pattern in patterns:
+            marker = pattern[:1]
+            target = pattern[1:] if marker in ("+", "-", "!") else pattern
+            hit = exactly([target]) if marker in ("+", "-") else globbed([target])
+            if hit:
+                enabled = marker not in ("-", "!")
+        return enabled
 
     def kind(prefix: str) -> list[str]:
         return [p[1:] for p in patterns if p.startswith(prefix)]
@@ -469,13 +515,17 @@ class PiPackage:
 
     The object form narrows what loads from the package (`"skills": []` loads
     no skill from it); a string entry, or an absent key, loads everything the
-    package declares. A filter that is not a list of strings is not one pi
-    can apply, so it is treated as absent.
+    package declares. `"autoload": false` inverts that: nothing loads except
+    what a filter entry switches on. A filter that is not a list of strings is
+    not one pi can apply, so it is treated as absent.
     """
 
-    def __init__(self, source: str, filters: dict | None = None) -> None:
+    def __init__(
+        self, source: str, filters: dict | None = None, autoload: bool = True
+    ) -> None:
         self.source = source
         self.filters = filters or {}
+        self.autoload = autoload
 
     @classmethod
     def from_entry(cls, entry) -> PiPackage | None:
@@ -488,10 +538,11 @@ class PiPackage:
                 value = entry.get(kind)
                 if isinstance(value, list) and all(isinstance(v, str) for v in value):
                     filters[kind] = value
-        return cls(source, filters)
+        autoload = not (isinstance(entry, dict) and entry.get("autoload") is False)
+        return cls(source, filters, autoload)
 
     def loads(self, kind: str, root: pathlib.Path | None, rel: str) -> bool:
-        return _pi_filter_admits(self.filters.get(kind), root, rel)
+        return _pi_filter_admits(self.filters.get(kind), root, rel, self.autoload)
 
 
 def _pi_local_path(source: str, settings: pathlib.Path) -> pathlib.Path | None:
@@ -961,6 +1012,22 @@ def _pi_extension_rel(path: pathlib.Path | None) -> str:
     return PI_EXTENSION_FILE
 
 
+def _pi_extension_loads(package: PiPackage, path: pathlib.Path | None, loads) -> bool:
+    """Whether pi would load tiltrank's extension from this packages[] entry.
+
+    A remote source cannot be opened here, so only its filter is consulted. A
+    local directory must actually hold the extension file: a package.json and a
+    skill beside a missing `extensions/tiltrank.ts` supply no extension. A
+    source that is the extension file itself needs no filter.
+    """
+    if path is None:
+        return loads(package, "extensions", None, PI_EXTENSION_FILE)
+    if path.is_file():
+        return True
+    rel = _pi_extension_rel(path)
+    return (path / rel).is_file() and loads(package, "extensions", path, rel)
+
+
 def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
     """Inspect configured sources; a running session's actual load is not observable."""
     roots = {
@@ -979,6 +1046,25 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
     candidates = []
     packages: list[tuple[PiPackage, pathlib.Path | None]] = []
     external_candidates = set()
+    filter_errors: set[tuple[str, str]] = set()
+
+    def pi_loads(package: PiPackage, kind: str, path, rel: str) -> bool:
+        """`package.loads`, but a malformed glob is that package's config_error
+        (the resource then counts as not loaded) rather than a crash."""
+        try:
+            return package.loads(kind, path, rel)
+        except PiFilterError as exc:
+            if (package.source, exc.pattern) not in filter_errors:
+                filter_errors.add((package.source, exc.pattern))
+                issues.append(
+                    _issue(
+                        "config_error",
+                        root / "settings.json",
+                        f"Correct the {kind} filter of pi package {package.source!r}: {exc}",
+                    )
+                )
+            return False
+
     if host == "claude":
         candidates.append(root / "skills/tiltrank")
         plugins_file = root / "plugins/installed_plugins.json"
@@ -1026,6 +1112,7 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                     f"Correct the Hermes config: {exc}",
                 )
             )
+        seen_dirs: set[pathlib.Path] = set()
         for entry in external:
             try:
                 directory = pathlib.Path(_expand_home(entry))
@@ -1034,6 +1121,10 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                 continue
             if not directory.is_absolute():
                 directory = root / directory
+            # Hermes scans a directory once however often the config lists it.
+            if _real(directory) in seen_dirs:
+                continue
+            seen_dirs.add(_real(directory))
             if not directory.is_dir():
                 issues.append(
                     _issue(
@@ -1073,7 +1164,7 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                 path
                 and path.is_dir()
                 and (path / PI_SKILL_FILE).is_file()
-                and package.loads("skills", path, PI_SKILL_FILE)
+                and pi_loads(package, "skills", path, PI_SKILL_FILE)
             ):
                 candidates.append(path / "skills/tiltrank")
 
@@ -1110,7 +1201,7 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
     remote_pi = host == "pi" and any(
         path is None
         and _remote_package_name(package.source) == PI_PACKAGE_NAME
-        and package.loads("skills", None, PI_SKILL_FILE)
+        and pi_loads(package, "skills", None, PI_SKILL_FILE)
         for package, path in packages
     )
     if remote_pi:
@@ -1147,10 +1238,7 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                 if path is None
                 else _is_tiltrank_dir(path)
             )
-            and (
-                (path is not None and path.is_file())
-                or package.loads("extensions", path, _pi_extension_rel(path))
-            )
+            and _pi_extension_loads(package, path, pi_loads)
         ]
         if not present:
             issues.append(
