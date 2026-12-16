@@ -73,6 +73,18 @@ class InstallDocsGateTest(unittest.TestCase):
             )
         )
 
+    def test_unbalanced_quote_is_reported_and_checking_continues(self):
+        errors = gate.check_commands(
+            "```sh\nnpx skills@" + self.version + ' add "foo\npi nonexistent\n```',
+            self.snapshot,
+            self.help,
+            self.version,
+        )
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(errors[0].startswith("npx skills@"), errors)
+        self.assertIn("cannot parse command", errors[0])
+        self.assertTrue(errors[1].startswith("pi nonexistent: "), errors)
+
     @unittest.skipUnless(shutil.which("shellcheck"), "ShellCheck unavailable")
     def test_shell_syntax(self):
         self.assertTrue(gate.check_parsers("```sh\nif true; then\n```", "shell"))

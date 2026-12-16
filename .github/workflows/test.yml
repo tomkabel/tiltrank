@@ -91,6 +91,7 @@ jobs:
           python3 .github/scripts/test_stdlib_only.py
           python3 .github/scripts/stdlib_only.py skills
           python3 .github/scripts/test_package_contract.py
+          python3 .github/scripts/test_workflow_contract.py
 
   # Experimental, and deliberately not a dependency of the required `test`
   # check. continue-on-error on a matrix cell makes that job report success,
@@ -144,21 +145,22 @@ jobs:
         run: python verification/phase15.py
       - name: phase 16 qualification/release verifier
         run: python verification/phase16.py
-      - name: doctor and install contract
-        run: |
-          python skills/tiltrank/scripts/test_doctor.py
-          python skills/tiltrank/scripts/test_install_contract.py
+      - name: doctor tests
+        run: python skills/tiltrank/scripts/test_doctor.py
+      - name: install contract
+        run: python skills/tiltrank/scripts/test_install_contract.py
       - name: install documentation gate tests
         run: python .github/scripts/test_install_docs_gate.py
       - name: parse PowerShell documentation examples
         run: python .github/scripts/install_docs_gate.py powershell
       - name: Codex install documentation verifier
         run: python .github/scripts/test_codex_install_docs.py
-      - name: install judge and mutation tests
-        run: |
-          python .github/scripts/test_install_judge.py
-          python .github/scripts/install_judge.py --snapshot
-          python .github/scripts/install_judge.py
+      - name: install judge mutation tests
+        run: python .github/scripts/test_install_judge.py
+      - name: install judge snapshot
+        run: python .github/scripts/install_judge.py --snapshot
+      - name: install judge
+        run: python .github/scripts/install_judge.py
       - name: skill contract (SKILL.md wording vs checker rules)
         run: python skills/tiltrank/scripts/test_skill_contract.py
       - name: demo contract (README hero lines are real rubric output)
@@ -166,9 +168,11 @@ jobs:
       - name: import checker self-test
         run: python .github/scripts/test_stdlib_only.py
       - name: no stray imports outside the stdlib
-        run: |
-          python .github/scripts/stdlib_only.py skills
-          python .github/scripts/test_package_contract.py
+        run: python .github/scripts/stdlib_only.py skills
+      - name: package contract
+        run: python .github/scripts/test_package_contract.py
+      - name: workflow contract (one command per Windows step)
+        run: python .github/scripts/test_workflow_contract.py
 
   validate-skill:
     runs-on: ubuntu-latest

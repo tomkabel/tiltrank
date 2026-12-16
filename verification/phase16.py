@@ -268,12 +268,35 @@ def t_16_status_and_release_checklist_docs() -> None:
         assert term in doc, term
 
 
+def t_16e_evidence_digest_binds_the_verifier() -> None:
+    """docs/phase16-evidence.md must record this verifier as it stands.
+
+    Only the verifier is bound: binding qualification.py too would make every
+    mutation in verification/mutation_selftest.py fail here for the wrong
+    reason. The original run's digests are history and must stay recorded.
+    """
+    import hashlib
+    import re
+
+    doc = (ROOT / "docs/phase16-evidence.md").read_text(encoding="utf-8")
+    current = doc.split("### Current verifier", 1)[1].split("\n## ", 1)[0]
+    rows = dict(re.findall(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$", current, re.M))
+    assert set(rows) == {"verification/phase16.py"}, rows
+    data = (ROOT / "verification/phase16.py").read_bytes().replace(b"\r\n", b"\n")
+    actual = hashlib.sha256(data).hexdigest()
+    recorded = rows["verification/phase16.py"]
+    assert actual == recorded, f"evidence records {recorded}, file is {actual}"
+    original = doc.split("### Original run", 1)[1].split("### Current verifier", 1)[0]
+    assert "89679e43e875a3f80af5a9f11d09775982760f84ded5ebae19f7117c4816381b" in original
+
+
 def run() -> int:
     checks = [
         ("16 power references", t_16_power_references),
         ("16 release gate per-host/no pooling", t_16_release_gate_per_host_no_pooling),
         ("16 cluster/paired power", t_16_cluster_and_paired_power),
         ("16 status + docs checklist", t_16_status_and_release_checklist_docs),
+        ("16e evidence digest binds the verifier", t_16e_evidence_digest_binds_the_verifier),
     ]
     for name, fn in checks:
         check(name, fn)

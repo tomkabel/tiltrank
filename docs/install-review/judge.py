@@ -1,4 +1,7 @@
-"""Run with Python 3.10+ and a POSIX shell. Optional argument = raw snapshot cache."""
+"""Run with Python 3.10+ and a POSIX shell. Optional argument = raw snapshot cache.
+
+`--self-test` runs only the offline predicate checks (no network, no cache).
+"""
 
 from collections import Counter
 from hashlib import sha256
@@ -12,7 +15,7 @@ from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 SOURCES = json.loads((HERE / "sources.json").read_bytes())
-CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+CACHE = Path(sys.argv[1]) if sys.argv[1:2] not in ([], ["--self-test"]) else None
 # Start/end headings, first actual use after start, primary input line, intended targets.
 WINDOWS = {
     "target": ("## Quick start", "## How it decides", "> Pick a queue", 73, 3),
@@ -105,6 +108,8 @@ dup_phrases = [
     "hermes config set",
     "three-segment",
 ]
+RECEIPT = HERE / "live-receipt.json"
+SHA = re.compile(r"[0-9a-f]{40}")
 FENCES = re.compile(r"^[ \t]*```([\w-]*)[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S)
 
 
@@ -252,12 +257,20 @@ APPROVED = {
 }
 
 
+# Fence label -> parser. `shell` is a generic POSIX label, so it gets `sh`;
+# any other label (console output, PowerShell, JSON...) is not shell syntax.
+SHELL_PARSERS = {"sh": "sh", "shell": "sh", "bash": "bash"}
+
+
 def syntax(text):
     errors = []
     for lang, block in FENCES.findall(text):
-        if lang not in ("sh", "bash"):
+        parser = SHELL_PARSERS.get(lang.lower())
+        if not parser:
             continue
-        proc = subprocess.run([lang, "-n"], input=block, text=True, capture_output=True)
+        proc = subprocess.run(
+            [parser, "-n"], input=block, text=True, capture_output=True
+        )
         if proc.returncode:
             errors.append(proc.stderr)
         for line in block.splitlines():
@@ -314,7 +327,10 @@ def syntax(text):
     return errors
 
 
-def contract(raw, metrics, guide, market, plugin, package):
+def contract(raw, metrics, guide, market, plugin, package, source, receipt=RECEIPT):
+    """Grade one README revision. `source` is the commit SHA the README was
+    published at (None for an unpublished candidate): a live-install receipt
+    counts only when it attests that exact commit."""
     quick = raw.split("## Quick start", 1)[1].split("## How it decides", 1)[0]
     combined = quick + "\n" + guide
     errors = syntax(combined)
@@ -323,10 +339,11 @@ def contract(raw, metrics, guide, market, plugin, package):
     pi = package.get("pi", {})
     latest = SOURCES["npm"]["version"]
     pins = set(re.findall(r"skills@(\d+\.\d+\.\d+)", combined))
-    receipt = HERE / "live-receipt.json"
-    verified = receipt.exists() and verified_receipt()
+    # One validated receipt feeds both C1 and C10, so they cannot disagree
+    # about which revision was exercised.
+    live = matching_receipt(source, receipt)
     checks = {
-        "C1 remote cycle": verified,
+        "C1 remote cycle": live is not None,
         "C2 runtime": "Python 3.10" in before
         and "python3" in before
         and ("npx " not in first or "Node" in before)
@@ -360,8 +377,8 @@ def contract(raw, metrics, guide, market, plugin, package):
         and "gh skill install " + REPO + " tiltrank --agent claude-code" in combined,
         "C9 link parents": not any(e.startswith("unprepared link") for e in errors),
         "C10 native Windows": "PowerShell" in combined
-        and verified
-        and json.loads(receipt.read_bytes()).get("windows") is True,
+        and live is not None
+        and live.get("windows") is True,
         "C11 verify": all(
             x in combined
             for x in ("pi list", "claude plugin list", "hermes skills list", "Look for")
@@ -379,14 +396,37 @@ def contract(raw, metrics, guide, market, plugin, package):
     return dict(checks=checks, passed=sum(checks.values()), errors=errors)
 
 
-def verified_receipt():
-    # An index can attest coverage only. CI must validate the evidence itself.
-    data = json.loads((HERE / "live-receipt.json").read_bytes())
-    return all(
-        data.get(host, {}).get(step) is True
+def matching_receipt(source, path=RECEIPT):
+    """Return the receipt summary when it attests `source`, else None.
+
+    The summary is what the aggregate job emits after validating every
+    artifact (live-install.md): a `sha` plus per-host step booleans. A genuine
+    receipt for one commit is no evidence for another, so the SHA must match
+    exactly. An index can attest coverage only; CI validates the evidence.
+    """
+    if not (isinstance(source, str) and SHA.fullmatch(source)) or not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("sha") != source:
+        return None
+    covered = all(
+        isinstance(data.get(host), dict) and data[host].get(step) is True
         for host in ("pi", "claude", "hermes")
         for step in ("install", "repeat", "discover", "score", "remove", "preserve")
     )
+    return data if covered else None
+
+
+def published_sha(key):
+    """Commit SHA a source-ledger entry is pinned to (raw.githubusercontent URL)."""
+    match = re.match(
+        r"https://raw\.githubusercontent\.com/[^/]+/[^/]+/([0-9a-f]{40})/",
+        SOURCES[key][0],
+    )
+    return match[1] if match else None
 
 
 def passes(m, c):
@@ -445,14 +485,22 @@ def main():
     )
 
     result["target"]["contract"] = contract(
-        old, result["target"], "", json.loads(read("manifest")), {}, {}
+        old,
+        result["target"],
+        "",
+        json.loads(read("manifest")),
+        {},
+        {},
+        published_sha("target"),
     )
     market, plugin, package = [
         json.loads((HERE / (name + ".json.in")).read_bytes())
         for name in ("marketplace", "plugin", "package")
     ]
     m = result["proposal"]
-    m["contract"] = contract(docs["proposal"], m, guide, market, plugin, package)
+    # The proposal is an unpublished candidate: no commit, so no receipt can
+    # attest it and C1/C10 stay false until it ships and is exercised live.
+    m["contract"] = contract(docs["proposal"], m, guide, market, plugin, package, None)
     for key in ("target", "proposal"):
         item = result[key]
         item["pass"] = passes(item, item["contract"])
@@ -476,13 +524,50 @@ def main():
         ],
     ]
     print(json.dumps(result, indent=2))
+    self_test()
+    assert not result["target"]["pass"] and m["pass"]
+
+
+def self_test():
+    """Offline checks that the judge's own predicates go red on bad input."""
+    import tempfile
+
     assert stats(
         "Set telemetry to skip the report. Set telemetry to skip the report, then read it."
     )["duplicate_warnings"]
     assert syntax("```sh\n/plugin install foo\n```")
     assert syntax("```sh\npi instal fake\n```")
-    assert not result["target"]["pass"] and m["pass"]
+    # `shell` fences are POSIX shell: checked, not skipped.
+    assert syntax("```shell\npi lisst\n```")
+    assert syntax("```shell\nif true; then\n```")
+    assert not syntax("```shell\npi list\n```")
+    # Non-shell fences stay out of the shell parser and the allowlist.
+    assert not syntax("```text\npi lisst\nif true; then\n```")
+    assert not syntax("```powershell\nif (\n```")
+
+    sha = published_sha("target")
+    assert sha and SHA.fullmatch(sha), sha
+    steps = ("install", "repeat", "discover", "score", "remove", "preserve")
+    full = {h: dict.fromkeys(steps, True) for h in ("pi", "claude", "hermes")}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "live-receipt.json"
+        assert matching_receipt(sha, path) is None  # no receipt
+        path.write_text(json.dumps(dict(full, sha=sha, windows=True)))
+        assert matching_receipt(sha, path)["windows"] is True
+        assert matching_receipt("0" * 40, path) is None  # other revision
+        assert matching_receipt(None, path) is None  # unpublished candidate
+        path.write_text(json.dumps(dict(full, windows=True)))
+        assert matching_receipt(sha, path) is None  # no source identity
+        hermes = dict(full["hermes"], remove=False)
+        path.write_text(json.dumps(dict(full, sha=sha, hermes=hermes)))
+        assert matching_receipt(sha, path) is None  # incomplete coverage
+        path.write_text("{not json")
+        assert matching_receipt(sha, path) is None
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        print("judge self-test passed")
+    else:
+        main()

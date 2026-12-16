@@ -10,7 +10,7 @@ class InstallClaimsTest(unittest.TestCase):
         self.snapshots = {
             "claude": {
                 "status": "available",
-                "help": {"text": "  plugin  Manage plugins\n  --version"},
+                "help": {"text": "  plugin  Manage plugins\n  --version\n  --root-only  Root flag"},
                 "subcommands": {},
             },
             "pi": {
@@ -39,7 +39,15 @@ class InstallClaimsTest(unittest.TestCase):
         self.assertEqual(self.check("claude plugin install x --gone")["status"], "unverified")
         self.assertEqual(self.check("claude plugin missing x")["status"], "unverified")
         self.assertEqual(self.check("pi invented")["status"], "unverified")
-        self.assertEqual(self.check("claude plugin install x --root-only")["status"], "unverified")
+
+    def test_leaf_does_not_inherit_parent_flags(self):
+        # --root-only is advertised by root help only; --scope by the leaf.
+        self.assertIn("--root-only", self.snapshots["claude"]["help"]["text"])
+        self.assertEqual(self.check("claude --root-only")["status"], "confirmed")
+        result = self.check("claude plugin install x --root-only")
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(result["missing_flags"], ["--root-only"])
+        self.assertEqual(self.check("claude plugin install x --scope user")["status"], "confirmed")
 
     def test_missing_binary_has_no_credit(self):
         self.assertEqual(self.check("npx skills add x")["status"], "skip")
@@ -59,6 +67,12 @@ class InstallClaimsTest(unittest.TestCase):
         self.assertTrue(all(row["evidence"]["source"] for row in ledger))
         self.assertEqual(claims.phase_gate([], {"docs/install-review/install.md": [{"command": "skills add", "status": "skip"}]})["status"], "unverified")
         self.assertEqual(claims.phase_gate([], {"README.md": [{"command": "skills add", "status": "skip"}]})["status"], "confirmed")
+
+    def test_gate_reports_a_missing_candidate_guide(self):
+        missing = {"docs/install-review/install.md": [{"status": "skip", "reason": "document missing"}]}
+        gate = claims.phase_gate([], missing)
+        self.assertEqual(gate["status"], "unverified")
+        self.assertEqual(gate["blocking_commands"], ["docs/install-review/install.md: document missing (skip)"])
 
     def test_shell_segments(self):
         text = "```sh\n  hermes skills list &&\n    pi list; claude plugin list\n```"

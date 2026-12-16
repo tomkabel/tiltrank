@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-15T20:15:45.822286+00:00",
+  "date": "2026-12-16T00:00:55.113643+00:00",
   "tools": {
     "claude": {
       "status": "available",
@@ -24,10 +24,6 @@
           "exit": 0,
           "text": "Usage: claude plugin marketplace add [options] <source>\n\nAdd a marketplace from a URL, path, or GitHub repo\n\nOptions:\n  --claudeai           Add the marketplace of this name that claude.ai hosts for\n                       you, by its listed name or its local name (see: claude\n                       plugin marketplace list)\n  -h, --help           Display help for command\n  --json               Print one machine-readable result line as the last line\n                       on stdout (same exit codes)\n  --scope <scope>      Where to declare the marketplace: user (default),\n                       project, or local\n  --sparse <paths...>  Limit checkout to specific directories via git\n                       sparse-checkout (for monorepos). Example: --sparse\n                       .claude-plugin plugins\n"
         },
-        "plugin validate": {
-          "exit": 0,
-          "text": "Usage: claude plugin validate [options] <path>\n\nValidate a plugin or marketplace manifest, or the skills, agents, and commands\nin a directory\n\nOptions:\n  -h, --help        Display help for command\n  --json            Output the validation report as JSON (same exit codes)\n  --profile <name>  Also exit 1 when the plugin directory (the catalog that\n                    plugins are submitted to) would refuse a submission of the\n                    plugin on a check this command runs, such as a missing\n                    README, or when such a check could not be made: plugin.json\n                    lists more than 16 files for MCP servers or for hooks (16 of\n                    each are checked), or an MCP or hooks file is one these\n                    checks cannot use, such as one that is not valid JSON. With\n                    --strict, also fail on its warnings. The directory runs more\n                    checks. (choices: \"directory\")\n  --strict          Treat warnings as errors (exit 1). Use in CI to fail on\n                    unrecognized fields, missing metadata, and other issues that\n                    the runtime tolerates.\n"
-        },
         "plugin install": {
           "exit": 0,
           "text": "Usage: claude plugin install|i [options] <plugin>\n\nInstall a plugin from available marketplaces (use plugin@marketplace for\nspecific marketplace)\n\nOptions:\n  --accept-command <sha256>  Accept the marketplace-declared command (a\n                             command-source install, or the headersHelper that\n                             fetches the archive) whose sha256 a previous --json\n                             run reported as shownCommand.sha256; counts as -y\n                             for exactly that command, for that plugin and\n                             marketplace catalog, and nothing else. If either\n                             changed (a refresh that moved the catalog counts),\n                             the run refuses and reports the command again, to\n                             be shown to a person again\n  --config <key=value>       Set a userConfig option declared in the plugin's\n                             manifest, or a bundled .mcpb server's own\n                             user_config field as <server>.<key>=<value> (a bare\n                             key works when only one bundled server declares\n                             it). Repeatable. Values are validated against the\n                             schema and stored via the same path as the\n                             interactive /plugin configure flow.\n  -h, --help                 Display help for command\n  --json                     Print one machine-readable result line on stdout\n                             instead of the human message (same exit codes; a\n                             marketplace-declared command is still shown and\n                             must be confirmed — pass -y when not interactive)\n  --marketplace <source>     Install <plugin> (its bare name) from the\n                             marketplace at this source: owner/repo, a git or\n                             https URL, or a path. A marketplace not added yet\n                             is added first, in user settings, under the same\n                             checks as 'plugin marketplace add'\n  -s, --scope <scope>        Installation scope: user, project, or local\n                             (default: \"user\")\n  -y, --yes                  Accept the displayed marketplace-declared command\n                             without the confirmation prompt — a plugin\n                             installed by running a command, or one whose\n                             archive is fetched through a headersHelper command\n                             (required when stdin or stdout is not a TTY)\n"
@@ -35,6 +31,10 @@
         "plugin list": {
           "exit": 0,
           "text": "Usage: claude plugin list [options]\n\nList installed plugins\n\nOptions:\n  --available           Include available plugins from marketplaces (requires\n                        --json)\n  --data-size [plugin]  Measure each installed plugin's saved data directory, or\n                        only the named plugin's (requires --json)\n  -h, --help            Display help for command\n  --json                Output as JSON\n"
+        },
+        "plugin validate": {
+          "exit": 0,
+          "text": "Usage: claude plugin validate [options] <path>\n\nValidate a plugin or marketplace manifest, or the skills, agents, and commands\nin a directory\n\nOptions:\n  -h, --help        Display help for command\n  --json            Output the validation report as JSON (same exit codes)\n  --profile <name>  Also exit 1 when the plugin directory (the catalog that\n                    plugins are submitted to) would refuse a submission of the\n                    plugin on a check this command runs, such as a missing\n                    README, or when such a check could not be made: plugin.json\n                    lists more than 16 files for MCP servers or for hooks (16 of\n                    each are checked), or an MCP or hooks file is one these\n                    checks cannot use, such as one that is not valid JSON. With\n                    --strict, also fail on its warnings. The directory runs more\n                    checks. (choices: \"directory\")\n  --strict          Treat warnings as errors (exit 1). Use in CI to fail on\n                    unrecognized fields, missing metadata, and other issues that\n                    the runtime tolerates.\n"
         },
         "plugin marketplace update": {
           "exit": 0,
@@ -62,7 +62,7 @@
       },
       "help": {
         "exit": 0,
-        "text": "pi - AI coding assistant with read, bash, edit, write tools\n\nUsage:\n  pi [options] [--] [@files...] [messages...]\n\nCommands:\n  pi install <source> [-l]     Install extension source and add to settings\n  pi remove <source> [-l]      Remove extension source from settings\n  pi uninstall <source> [-l]   Alias for remove\n  pi update [source|self|pi]   Update pi, extensions, or model catalogs\n  pi list                      List installed extensions from settings\n  pi config [-l]               Open TUI to enable/disable package resources (Tab switches scope)\n  pi auth <command>            Log in or out, print credentials, or check provider readiness\n  pi mcp <command>             Manage MCP servers\n  pi <command> --help          Show help for install/remove/uninstall/update/list/config/auth/mcp\n\nOptions:\n  --provider <name>              Provider to search for --model (requires --model)\n  --model <pattern>              Model pattern or ID (supports \"provider/id\" and optional \":<thinking>\")\n  --api-key <key>                API key (defaults to env vars)\n  --system-prompt <text>         System prompt (default: coding assistant prompt)\n  --append-system-prompt <text>  Append text or file contents to the system prompt (can be used multiple times)\n  --mode <mode>                  Output mode: text (default), json, or rpc\n  --print, -p                    Non-interactive mode: process prompt and exit\n  --continue, -c                 Continue the most recent session for the current directory\n  --resume, -r                   Pick a session to resume\n  --session <path|id>            Open a session by file path or full/partial ID\n  --session-id <id>              Use the current directory's existing session with the ID, creating it otherwise\n  --fork <path|id>               Fork a session by file path or full/partial ID into the current directory\n  --session-dir <dir>            Directory for session storage and lookup (overrides PI_CODING_AGENT_SESSION_DIR and the sessionDir setting)\n  --agent-dir <dir>              Config directory for settings, auth, and resources (overrides PI_CODING_AGENT_DIR)\n  --no-session                   Don't save session (ephemeral)\n  --name, -n <name>              Set session display name\n  --models <patterns>            Comma-separated model patterns for Ctrl+P cycling\n                                 Supports globs (anthropic/*, *sonnet*) and fuzzy matching\n  --no-tools, -nt                Disable all tools by default (built-in and extension)\n  --no-builtin-tools, -nbt       Disable built-in tools by default but keep extension/custom tools enabled\n  --tools, -t <tools>            Comma-separated allowlist of tool names or patterns (*) to enable\n                                 Keeps MCP tools unless an entry starts with mcp__\n                                 Only +name/-name entries add to or remove from the defaults\n  --exclude-tools, -xt <tools>   Comma-separated denylist of tool names or patterns (*) to disable\n                                 Applies to all tools, MCP tools included\n  --thinking <level>             Set thinking level: off, minimal, low, medium, high, xhigh, max\n  --extension, -e <path>         Load an extension file or builtin:<name> (can be used multiple times)\n  --no-extensions, -ne           Disable extension discovery and built-in extensions (explicit -e paths still work)\n  --no-mcp                       Disable built-in MCP support: no servers connect and no MCP tools\n  --skill <path>                 Load a skill file or directory (can be used multiple times)\n  --no-skills, -ns               Disable skills discovery and loading\n  --prompt-template <path>       Load a prompt template file or directory (can be used multiple times)\n  --no-prompt-templates, -np     Disable prompt template discovery and loading\n  --theme <path>                 Load a theme file or directory (can be used multiple times)\n  --use-theme <name[/name]>      Set the initial interactive theme for this run\n  --no-themes                    Disable theme discovery and loading\n  --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading\n  --export <file> [output]       Export session file to HTML and exit\n  --list-models [search]         List available models (with optional fuzzy search)\n  --verbose                      Force verbose startup (overrides quietStartup setting)\n  --tui-mode <mode>              TUI mode: fullscreen (default) or regular\n  --approve, -a                  Trust project-local files for this run\n  --no-approve, -na              Ignore project-local files for this run\n  --offline                      Disable startup network operations (same as PI_OFFLINE=1)\n  --                             End option parsing; treat remaining arguments as messages/files\n  --help, -h                     Show this help\n  --version, -v                  Show version number\n\nExtensions can register additional flags (e.g., --plan from plan-mode extension).\n\nExamples:\n  # Print a provider API key for an external client\n  pi auth print-api-key --provider openai\n\n  # Print an OAuth bearer token for an external client (refreshes if expired)\n  pi auth print-bearer-token --provider openai-codex\n\n  # Interactive mode\n  pi\n\n  # Interactive mode with initial prompt\n  pi \"List all .ts files in src/\"\n\n  # Include files in initial message\n  pi @prompt.md @image.png \"What color is the sky?\"\n\n  # Non-interactive mode (process and exit)\n  pi -p \"List all .ts files in src/\"\n\n  # Prompt beginning with a dash\n  pi -p -- \"- Summarize these points\"\n\n  # Multiple messages (interactive)\n  pi \"Read package.json\" \"What dependencies do we have?\"\n\n  # Continue previous session\n  pi --continue \"What did we discuss?\"\n\n  # Start a named session\n  pi --name \"Refactor auth module\"\n\n  # Use different model\n  pi --provider openai --model gpt-4o-mini \"Help me refactor this code\"\n\n  # Use model with provider prefix (no --provider needed)\n  pi --model openai/gpt-4o \"Help me refactor this code\"\n\n  # Use model with thinking level shorthand\n  pi --model sonnet:high \"Solve this complex problem\"\n\n  # Limit model cycling to specific models\n  pi --models claude-sonnet,claude-haiku,gpt-4o\n\n  # Limit to a specific provider with glob pattern\n  pi --models \"github-copilot/*\"\n\n  # Cycle models with fixed thinking levels\n  pi --models sonnet:high,haiku:low\n\n  # Start with a specific thinking level\n  pi --thinking high \"Solve this complex problem\"\n\n  # Read-only mode (no file modifications possible)\n  pi --tools read,grep,find,ls -p \"Review the code in src/\"\n\n  # Add codemode to the default tools\n  pi --tools +codemode\n\n  # Codemode with only the tools of one MCP server\n  pi --tools read,bash,codemode,'mcp__radius__*'\n\n  # Disable one tool while keeping the rest available\n  pi --exclude-tools ask_question\n\n  # Export a session file to HTML\n  pi --export ~/.pi/agent/sessions/--path--/session.jsonl\n  pi --export session.jsonl output.html\n\nEnvironment Variables:\n  ANTHROPIC_AUTH_TOKEN             - Anthropic bearer auth token\n  ANTHROPIC_API_KEY                - Anthropic Claude API key\n  ANTHROPIC_OAUTH_TOKEN            - Anthropic OAuth token (alternative to API key)\n  ANT_LING_API_KEY                 - Ant Ling API key\n  OPENAI_API_KEY                   - OpenAI GPT API key\n  AZURE_OPENAI_API_KEY             - Azure OpenAI API key\n  AZURE_OPENAI_BASE_URL            - Azure OpenAI/Cognitive Services base URL (e.g. https://{resource}.openai.azure.com)\n  AZURE_OPENAI_RESOURCE_NAME       - Azure OpenAI resource name (alternative to base URL)\n  AZURE_OPENAI_API_VERSION         - Azure OpenAI API version (default: v1)\n  AZURE_OPENAI_DEPLOYMENT_NAME_MAP - Azure OpenAI model=deployment map (comma-separated)\n  DEEPSEEK_API_KEY                 - DeepSeek API key\n  NVIDIA_API_KEY                   - NVIDIA NIM API key\n  GEMINI_API_KEY                   - Google Gemini API key\n  GROQ_API_KEY                     - Groq API key\n  CEREBRAS_API_KEY                 - Cerebras API key\n  XAI_API_KEY                      - xAI Grok API key\n  FIREWORKS_API_KEY                - Fireworks API key\n  TOGETHER_API_KEY                 - Together AI API key\n  BASETEN_API_KEY           "
+        "text": "pi - AI coding assistant with read, bash, edit, write tools\n\nUsage:\n  pi [options] [--] [@files...] [messages...]\n\nCommands:\n  pi install <source> [-l]     Install extension source and add to settings\n  pi remove <source> [-l]      Remove extension source from settings\n  pi uninstall <source> [-l]   Alias for remove\n  pi update [source|self|pi]   Update pi, extensions, or model catalogs\n  pi list                      List installed extensions from settings\n  pi config [-l]               Open TUI to enable/disable package resources (Tab switches scope)\n  pi auth <command>            Log in or out, print credentials, or check provider readiness\n  pi mcp <command>             Manage MCP servers\n  pi <command> --help          Show help for install/remove/uninstall/update/list/config/auth/mcp\n\nOptions:\n  --provider <name>              Provider to search for --model (requires --model)\n  --model <pattern>              Model pattern or ID (supports \"provider/id\" and optional \":<thinking>\")\n  --api-key <key>                API key (defaults to env vars)\n  --system-prompt <text>         System prompt (default: coding assistant prompt)\n  --append-system-prompt <text>  Append text or file contents to the system prompt (can be used multiple times)\n  --mode <mode>                  Output mode: text (default), json, or rpc\n  --print, -p                    Non-interactive mode: process prompt and exit\n  --continue, -c                 Continue the most recent session for the current directory\n  --resume, -r                   Pick a session to resume\n  --session <path|id>            Open a session by file path or full/partial ID\n  --session-id <id>              Use the current directory's existing session with the ID, creating it otherwise\n  --fork <path|id>               Fork a session by file path or full/partial ID into the current directory\n  --session-dir <dir>            Directory for session storage and lookup (overrides PI_CODING_AGENT_SESSION_DIR and the sessionDir setting)\n  --agent-dir <dir>              Config directory for settings, auth, and resources (overrides PI_CODING_AGENT_DIR)\n  --no-session                   Don't save session (ephemeral)\n  --name, -n <name>              Set session display name\n  --models <patterns>            Comma-separated model patterns for Ctrl+P cycling\n                                 Supports globs (anthropic/*, *sonnet*) and fuzzy matching\n  --no-tools, -nt                Disable all tools by default (built-in and extension)\n  --no-builtin-tools, -nbt       Disable built-in tools by default but keep extension/custom tools enabled\n  --tools, -t <tools>            Comma-separated allowlist of tool names or patterns (*) to enable\n                                 Keeps MCP tools unless an entry starts with mcp__\n                                 Only +name/-name entries add to or remove from the defaults\n  --exclude-tools, -xt <tools>   Comma-separated denylist of tool names or patterns (*) to disable\n                                 Applies to all tools, MCP tools included\n  --thinking <level>             Set thinking level: off, minimal, low, medium, high, xhigh, max\n  --extension, -e <path>         Load an extension file or builtin:<name> (can be used multiple times)\n  --no-extensions, -ne           Disable extension discovery and built-in extensions (explicit -e paths still work)\n  --no-mcp                       Disable built-in MCP support: no servers connect and no MCP tools\n  --skill <path>                 Load a skill file or directory (can be used multiple times)\n  --no-skills, -ns               Disable skills discovery and loading\n  --prompt-template <path>       Load a prompt template file or directory (can be used multiple times)\n  --no-prompt-templates, -np     Disable prompt template discovery and loading\n  --theme <path>                 Load a theme file or directory (can be used multiple times)\n  --use-theme <name[/name]>      Set the initial interactive theme for this run\n  --no-themes                    Disable theme discovery and loading\n  --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading\n  --export <file> [output]       Export session file to HTML and exit\n  --list-models [search]         List available models (with optional fuzzy search)\n  --verbose                      Force verbose startup (overrides quietStartup setting)\n  --tui-mode <mode>              TUI mode: fullscreen (default) or regular\n  --approve, -a                  Trust project-local files for this run\n  --no-approve, -na              Ignore project-local files for this run\n  --offline                      Disable startup network operations (same as PI_OFFLINE=1)\n  --                             End option parsing; treat remaining arguments as messages/files\n  --help, -h                     Show this help\n  --version, -v                  Show version number\n\nExtensions can register additional flags (e.g., --plan from plan-mode extension).\n\nExamples:\n  # Print a provider API key for an external client\n  pi auth print-api-key --provider openai\n\n  # Print an OAuth bearer token for an external client (refreshes if expired)\n  pi auth print-bearer-token --provider openai-codex\n\n  # Interactive mode\n  pi\n\n  # Interactive mode with initial prompt\n  pi \"List all .ts files in src/\"\n\n  # Include files in initial message\n  pi @prompt.md @image.png \"What color is the sky?\"\n\n  # Non-interactive mode (process and exit)\n  pi -p \"List all .ts files in src/\"\n\n  # Prompt beginning with a dash\n  pi -p -- \"- Summarize these points\"\n\n  # Multiple messages (interactive)\n  pi \"Read package.json\" \"What dependencies do we have?\"\n\n  # Continue previous session\n  pi --continue \"What did we discuss?\"\n\n  # Start a named session\n  pi --name \"Refactor auth module\"\n\n  # Use different model\n  pi --provider openai --model gpt-4o-mini \"Help me refactor this code\"\n\n  # Use model with provider prefix (no --provider needed)\n  pi --model openai/gpt-4o \"Help me refactor this code\"\n\n  # Use model with thinking level shorthand\n  pi --model sonnet:high \"Solve this complex problem\"\n\n  # Limit model cycling to specific models\n  pi --models claude-sonnet,claude-haiku,gpt-4o\n\n  # Limit to a specific provider with glob pattern\n  pi --models \"github-copilot/*\"\n\n  # Cycle models with fixed thinking levels\n  pi --models sonnet:high,haiku:low\n\n  # Start with a specific thinking level\n  pi --thinking high \"Solve this complex problem\"\n\n  # Read-only mode (no file modifications possible)\n  pi --tools read,grep,find,ls -p \"Review the code in src/\"\n\n  # Add codemode to the default tools\n  pi --tools +codemode\n\n  # Codemode with only the tools of one MCP server\n  pi --tools read,bash,codemode,'mcp__radius__*'\n\n  # Disable one tool while keeping the rest available\n  pi --exclude-tools ask_question\n\n  # Export a session file to HTML\n  pi --export ~/.pi/agent/sessions/--path--/session.jsonl\n  pi --export session.jsonl output.html\n\nEnvironment Variables:\n  ANTHROPIC_AUTH_TOKEN             - Anthropic bearer auth token\n  ANTHROPIC_API_KEY                - Anthropic Claude API key\n  ANTHROPIC_OAUTH_TOKEN            - Anthropic OAuth token (alternative to API key)\n  ANT_LING_API_KEY                 - Ant Ling API key\n  OPENAI_API_KEY                   - OpenAI GPT API key\n  AZURE_OPENAI_API_KEY             - Azure OpenAI API key\n  AZURE_OPENAI_BASE_URL            - Azure OpenAI/Cognitive Services base URL (e.g. https://{resource}.openai.azure.com)\n  AZURE_OPENAI_RESOURCE_NAME       - Azure OpenAI resource name (alternative to base URL)\n  AZURE_OPENAI_API_VERSION         - Azure OpenAI API version (default: v1)\n  AZURE_OPENAI_DEPLOYMENT_NAME_MAP - Azure OpenAI model=deployment map (comma-separated)\n  DEEPSEEK_API_KEY                 - DeepSeek API key\n  NVIDIA_API_KEY                   - NVIDIA NIM API key\n  GEMINI_API_KEY                   - Google Gemini API key\n  GROQ_API_KEY                     - Groq API key\n  CEREBRAS_API_KEY                 - Cerebras API key\n  XAI_API_KEY                      - xAI Grok API key\n  FIREWORKS_API_KEY                - Fireworks API key\n  TOGETHER_API_KEY                 - Together AI API key\n  BASETEN_API_KEY                  - Baseten API key\n  OPENROUTER_API_KEY               - OpenRouter API key\n  AI_GATEWAY_API_KEY               - Vercel AI Gateway API key\n  ZAI_API_KEY                      - ZAI Coding Plan API key (Global)\n  ZAI_CODING_CN_API_KEY            - ZAI Coding Plan API key (China)\n  MISTRAL_API_KEY                  - Mistral API key\n  MINIMAX_API_KEY                  - MiniMax API key\n  MOONSHOT_API_KEY                 - Moonshot AI API key\n  OPENCODE_API_KEY                 - OpenCode Zen/OpenCode Go API key\n  KIMI_API_KEY                     - Kimi For Coding API key\n  META_API_KEY                     - Meta Model API key\n  CLOUDFLARE_API_KEY               - Cloudflare API token (Workers AI and AI Gateway)\n  CLOUDFLARE_ACCOUNT_ID            - Cloudflare account id (required for both)\n  CLOUDFLARE_GATEWAY_ID            - Cloudflare AI Gateway slug (required for AI Gateway)\n  QWEN_TOKEN_PLAN_TEAM_API_KEY     - Qwen Token Plan Team API key (international region)\n  QWEN_TOKEN_PLAN_TEAM_CN_API_KEY  - Qwen Token Plan Team API key (China region)\n  QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY - Qwen Token Plan Individual API key (international region)\n  QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY - Qwen Token Plan Individual API key (China region)\n  XIAOMI_API_KEY                   - Xiaomi MiMo API key (api.xiaomimimo.com billing)\n  XIAOMI_TOKEN_PLAN_CN_API_KEY     - Xiaomi MiMo Token Plan API key (China region)\n  XIAOMI_TOKEN_PLAN_AMS_API_KEY    - Xiaomi MiMo Token Plan API key (Amsterdam region)\n  XIAOMI_TOKEN_PLAN_SGP_API_KEY    - Xiaomi MiMo Token Plan API key (Singapore region)\n  AWS_PROFILE                      - AWS profile for Amazon Bedrock\n  AWS_ACCESS_KEY_ID                - AWS access key for Amazon Bedrock\n  AWS_SECRET_ACCESS_KEY            - AWS secret key for Amazon Bedrock\n  AWS_BEARER_TOKEN_BEDROCK         - Bedrock API key (bearer token)\n  AWS_REGION                       - AWS region for Amazon Bedrock (e.g., us-east-1)\n  PI_CODING_AGENT_DIR              - Config directory (default: ~/.pi/agent, overridden by --agent-dir)\n  PI_CODING_AGENT_SESSION_DIR      - Session storage directory (overridden by --session-dir)\n  PI_PACKAGE_DIR                   - Override package directory (for Nix/Guix store paths)\n  PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes\n  PI_SELF_UPDATE_COMMAND           - Command pi update runs to update pi itself ({packageName}, {version}, {installSpec})\n  PI_SHARE_VIEWER_URL              - Base URL for /share command (default: https://pi.dev/session/)\n\nBuilt-in Tool Names:\n  read       - Read file contents\n  bash       - Execute bash commands\n  powershell - Execute PowerShell commands on Windows\n  edit       - Edit files with find/replace\n  write      - Write files (creates/overwrites)\n  grep       - Search file contents (read-only, off by default)\n  find       - Find files by glob pattern (read-only, off by default)\n  ls         - List directory contents (read-only, off by default)\n\n"
       },
       "subcommands": {
         "install": {
@@ -94,21 +94,9 @@
         "text": "usage: hermes [-h] [--version] [-z PROMPT] [--usage-file PATH]\n              [--cpu-profile PATH] [-m MODEL] [--provider PROVIDER]\n              [--reasoning LEVEL] [-t TOOLSETS] [--resume SESSION]\n              [--no-restore-cwd] [--in DIR] [--continue [SESSION_NAME]]\n              [--worktree] [--accept-hooks] [--skills SKILLS] [--yolo]\n              [--pass-session-id] [--checkpoints] [--ignore-user-config]\n              [--ignore-rules] [--safe-mode] [--tui] [--native] [--cli]\n              [--dev]\n              <command> ...\n\nHermes Agent - AI assistant with tool-calling capabilities\n\npositional arguments:\n  <command>             Command to run\n    chat                Interactive chat with the agent\n    model               Select default model and provider\n    moa                 Configure Mixture of Agents provider/model slots\n    fallback            Manage fallback providers (tried when the primary\n                        model fails)\n    worktree            Audit and reclaim accumulated git worktrees and merged\n                        branches\n    browser             Real-profile browsing helpers (close a browser locking\n                        its profile)\n    secrets             Manage external secret sources (Bitwarden, 1Password)\n    egress              Manage the iron-proxy egress credential-injection\n                        firewall\n    migrate             Move over from another agent, or migrate retired\n                        models and deprecated settings\n    codex-runtime       Manage the optional codex app-server runtime (migrate\n                        MCP config)\n    gateway             Messaging gateway management\n    proxy               Local OpenAI-compatible proxy to OAuth providers\n    lsp                 Language Server Protocol management\n    setup               Interactive setup wizard\n    whatsapp            Set up WhatsApp integration\n    whatsapp-cloud      Set up WhatsApp Business Cloud API integration\n    slack               Slack integration helpers (manifest generation, etc.)\n    send                Send a message to a configured platform (scripts, cron\n                        jobs, CI).\n    logout              Clear authentication for an inference provider\n    auth                Manage pooled provider credentials\n    status              Show status of all components\n    pause               Emergency stop: pause cron/kanban dispatch and new\n                        gateway turns\n    resume              Lift the emergency stop set by `hermes pause`\n    cron                Cron job management\n    webhook             Manage dynamic webhook subscriptions\n    peer                Bot-to-bot DMs across machines (peer Hermes gateways)\n    portal              Set up Nous Portal (login, model pick, Tool Gateway);\n                        see also `portal info`\n    kanban              Multi-profile collaboration board (tasks, links,\n                        comments)\n    project             Manage projects (named, multi-folder workspaces)\n    hooks               Inspect and manage shell-script hooks\n    doctor              Check configuration and dependencies\n    verify              Detect a project's run recipe and smoke-test it\n    security            Supply-chain audit (OSV.dev) for venv, plugins, and\n                        MCP servers\n    approvals           Approval-prompt tools (mine history into allowlist\n                        proposals)\n    dump                Dump setup summary for support/debugging\n    debug               Debug tools — upload logs and system info for support\n    backup              Back up Hermes home directory to a zip file\n    checkpoints         Inspect / prune / clear ~/.hermes/checkpoints/\n    import              Restore a Hermes backup from a zip file\n    cloud               Move this Hermes into a Hermes Cloud agent\n    config              View and edit configuration\n    skin                List, switch, and tweak skins\n    console             Open the safe Hermes command console\n    pairing             Manage DM pairing codes for user authorization\n    skills              Search, install, configure, and manage skills\n    bundles             Create, list, and manage skill bundles (aliases for\n                        multiple skills)\n    plugins             Manage and validate plugins\n    curator             Background skill maintenance (curator) — status, run,\n                        pause, pin\n    pets                Browse, install, and select petdex animated pets\n    clipboard           Read this machine's clipboard (device-local)\n    journey (learning, memory-graph)\n                        Timeline of learned skills + memories over time\n    memory              Configure external memory provider\n    tools               Configure which tools are enabled per platform\n    computer-use        Manage the Computer Use (cua-driver) backend\n                        (macOS/Windows/Linux)\n    mcp                 Manage MCP server connections\n    connectors          Manage hosted app connectors and their accounts\n    connector-transfer  Process a Desktop file transfer from standard input\n    sessions            Manage session history (list, rename, export, prune,\n                        delete)\n    insights            Show usage insights and analytics\n    usage               Show account rate-limit windows (the /usage block)\n                        without starting a session\n    monitoring          Inspect gateway monitoring (health & diagnostics\n                        export)\n    vault               Manage the local encrypted autofill vault (add/list/rm\n                        credentials)\n    update              Update Hermes Agent to the latest version\n    uninstall           Uninstall Hermes Agent\n    acp                 Run Hermes Agent as an ACP (Agent Client Protocol)\n                        server\n    profile             Manage profiles — multiple isolated Hermes instances\n    completion          Print shell completion script (bash, zsh, or fish)\n    dashboard           Start the web UI dashboard (deprecated)\n    serve               Start the Hermes backend server (headless; powers the\n                        desktop app and remote backends)\n    webapp              Open the Hermes Desktop workspace in a browser\n    desktop (gui)       Build and launch the native desktop app\n    logs                View and filter Hermes log files\n    prompt-size         Show a byte breakdown of the system prompt + tool\n                        schemas\n\noptions:\n  -h, --help            show this help message and exit\n  --version, -V         Show version and exit\n  -z, --oneshot PROMPT  One-shot mode: send a single prompt and print ONLY the\n                        final response text to stdout. No banner, no spinner,\n                        no tool previews, no session_id line. Tools, memory,\n                        rules, and AGENTS.md in the CWD are loaded as normal;\n                        approvals are auto-bypassed. Intended for scripts /\n                        pipes.\n  --usage-file PATH     One-shot mode only: after the run, write a JSON usage\n                        report (estimated cost, token counts, model,\n                        api_calls) to PATH. The report is written even when\n                        the run fails, so pipelines can always account for\n                        spend. No effect outside -z/--oneshot.\n  --cpu-profile PATH    Profile this process with cProfile and write PATH\n                        (pstats) plus PATH.txt (top functions) on exit. A\n                        relative PATH goes under the profile's logs/profiles/.\n                        Adds overhead for as long as the process runs; under\n                        --tui it profiles the launcher, not the agent backend.\n  -m, --model MODEL     Model override for this invocation (e.g.\n                        anthropic/claude-sonnet-4.6). Applies to -z/--oneshot\n                        and --tui. Also settable via HERMES_INFERENCE_MODEL\n                        env var.\n  --provider PROVIDER   Provider override for this invocation (e.g.\n                        openrouter, anthropic). Applies to -z/--oneshot and\n                        --tui. The persistent provider lives in config.yaml\n                        under model.provider — use `hermes setup` or edit the\n                        file to change it.\n  --reasoning LEVEL     Reasoning effort for this invocation: none, minimal,\n                        low, medium, high, xhigh, max, or ultra. Overrides\n                        agent.reasoning_effort in config.yaml for this run\n                        only; the persistent level lives there (or per-model\n                        under agent.reasoning_overrides).\n  -t, --toolsets TOOLSETS\n                        Comma-separated toolsets to enable for this\n                        invocation. Applies to -z/--oneshot and --tui.\n  --resume, -r SESSION  Resume a previous session by ID or title, or pass\n                        'latest' for the most recent session (workspace-\n                        scoped, like -c with no name)\n  --no-restore-cwd      Don't cd into a resumed session's recorded working\n                        directory.\n  --in DIR              Change into DIR before starting or resuming. Combined\n                        with '--resume latest' or -c, the most recent session\n                        for DIR's workspace is picked, and the session stays\n                        in DIR (skips the recorded-cwd restore).\n  --continue, -c [SESSION_NAME]\n                        Resume a session by name, or the most recent if no\n                        name given\n  --worktree, -w        Run in an isolated git worktree (for parallel agents)\n  --accept-hooks        Auto-approve any unseen shell hooks declared in\n                        config.yaml without a TTY prompt. Equivalent to\n                        HERMES_ACCEPT_HOOKS=1 or hooks_auto_accept: true in\n                        config.yaml. Use on CI / headless runs that can't\n                        prompt.\n  --skills, -s SKILLS   Preload one or more skills for the session (repeat\n                        flag or comma-separate)\n  --yolo                Bypass all dangerous command approval prompts (use at\n                        your own risk)\n  --pass-session-id     Include the session ID in the agent's system prompt\n  --checkpoints         Enable filesystem checkpoints before destructive file\n                        operations (use /rollback to restore)\n  --ignore-user-config  Ignore ~/.hermes/config.yaml and fall back to built-in\n                        defaults (credentials in .env are still loaded)\n  --ignore-rules        Skip auto-injection of AGENTS.md, SOUL.md,\n                        .cursorrules, memory, and preloaded skills\n  --safe-mode           Troubleshooting mode: disable ALL customizations —\n                        user config, AGENTS.md/memory injection, plugins, and\n                        MCP servers (implies --ignore-user-config and\n                        --ignore-rules)\n  --tui                 Launch the modern TUI instead of the classic REPL\n  --native, --tui-native\n                        With --tui: use native terminal scrollback and disable\n                        mouse tracking\n  --cli                 Force the classic prompt_toolkit REPL (overrides\n                        display.interface=tui)\n  --dev                 With --tui: run TypeScript sources via tsx (skip dist\n                        build)\n\nExamples:\n    hermes                        Start interactive chat\n    hermes chat -q \"Hello\"        Single query mode\n    hermes --tui                  Launch the modern TUI (or set display.interface: tui)\n    hermes --cli                  Force the classic REPL (overrides display.interface: tui)\n    hermes -c                     Resume the most recent session\n    hermes -c \"my project\"        Resume a session by name (latest in lineage)\n    hermes --resume <session_id>  Resume a specific session by ID\n    hermes --resume latest        Resume the most recent session (same as -c)\n    hermes --tui --resume latest --in ./dir   Resume ./dir's latest session in the TUI\n    hermes setup                  Run setup wizard\n    hermes logout                 Clear stored authentication\n    hermes auth add <provider>    Add a pooled credential\n    hermes auth list              List pooled credentials\n    hermes auth remove <p> <t>    Remove pooled credential by index, id, or label\n    hermes auth reset <p> [t]     Clear exhaustion status for a provider, or one credential\n    hermes auth priority <p> <t> <n>  Move a pooled credential to priority n (0 = tried first)\n    hermes auth refresh <p> [t]   Refresh a pooled OAuth credential and clear its cooldown\n    hermes model                  Select default model\n    hermes fallback [list]        Show fallback provider chain\n    hermes fallback add           Add a fallback provider (same picker as `hermes model`)\n    hermes fallback remove        Remove a fallback provider from the chain\n    hermes fallback check [--live]  Check each fallback entry can be used (exit 1 if not)\n    hermes config                 View configuration\n    hermes config edit            Edit config in $EDITOR\n    hermes config set model gpt-4 Set a config value\n    hermes gateway                Run messaging gateway\n    hermes gateway install        Install gateway background service\n    hermes gateway start          Start the installed gateway service\n    hermes gateway stop           Stop the gateway service\n    hermes gateway status         Show gateway status\n    hermes -p <profile> <cmd>     Run any command against a named profile's\n                                  home (also --profile) — e.g. hermes -p coder gateway stop\n    hermes -s hermes-agent-dev,github-auth\n    hermes -w                     Start in isolated git worktree\n    hermes sessions list          List past sessions\n    hermes sessions browse        Interactive session picker\n    hermes sessions rename ID T   Rename/title a session\n    hermes logs                   View agent.log (last 50 lines)\n    hermes logs -f                Follow agent.log in real time\n    hermes logs errors            View errors.log\n    hermes logs --since 1h        Lines from the last hour\n    hermes debug share             Upload debug report for support\n    hermes console                Open the safe Hermes command console\n    hermes update                 Update to latest version\n    hermes dashboard              Start web UI dashboard (port 9119)\n    hermes dashboard --stop       Stop running dashboard processes\n    hermes dashboard --status     List running dashboard processes\n\nFor more help on a command:\n    hermes <command> --help\n"
       },
       "subcommands": {
-        "config": {
-          "exit": 0,
-          "text": "usage: hermes config [-h]\n                     {show,edit,get,set,unset,path,env-path,check,migrate} ...\n\nManage Hermes Agent configuration\n\npositional arguments:\n  {show,edit,get,set,unset,path,env-path,check,migrate}\n    show                Show current configuration\n    edit                Open config file in editor\n    get                 Print a resolved configuration value\n    set                 Set a configuration value\n    unset               Remove a configuration value\n    path                Print config file path\n    env-path            Print .env file path\n    check               Check for missing/outdated config\n    migrate             Update config with new options\n\noptions:\n  -h, --help            show this help message and exit\n"
-        },
-        "config set": {
-          "exit": 0,
-          "text": "usage: hermes config set [-h] [--force] [key] [value]\n\npositional arguments:\n  key         Configuration key (e.g., model, terminal.backend)\n  value       Value to set\n\noptions:\n  -h, --help  show this help message and exit\n  --force     Write a key the running version doesn't recognize: an unknown\n              path under a known section is otherwise refused, and an unknown\n              top-level key is written with a notice.\n"
-        },
         "skills": {
           "exit": 0,
           "text": "usage: hermes skills [-h]\n                     {trust,untrust,browse,search,install,inspect,list,check,update,audit,uninstall,reset,list-modified,diff,opt-out,opt-in,repair-official,publish,snapshot,tap,config} ...\n\nSearch, install, inspect, audit, configure, and manage skills from skills.sh,\nwell-known agent skill endpoints, GitHub, ClawHub, and other registries.\n\npositional arguments:\n  {trust,untrust,browse,search,install,inspect,list,check,update,audit,uninstall,reset,list-modified,diff,opt-out,opt-in,repair-official,publish,snapshot,tap,config}\n    trust               Trust a project so its repo-local skills\n                        (./.hermes/skills, ./.agents/skills) load\n    untrust             Revoke project-skill trust for a repo\n    browse              Browse all available skills (paginated)\n    search              Search skill registries\n    install             Install a skill\n    inspect             Preview a skill without installing\n    list                List installed skills\n    check               Check installed hub skills for updates\n    update              Update installed hub skills\n    audit               Re-scan installed hub skills\n    uninstall           Remove a hub-installed skill\n    reset               Reset a bundled skill — clears 'user-modified'\n                        tracking so updates work again\n    list-modified       List bundled skills you've edited (which `hermes\n                        update` keeps)\n    diff                Show how your copy of a bundled skill differs from the\n                        stock version\n    opt-out             Stop bundled skills from being seeded into this\n                        profile\n    opt-in              Re-enable bundled-skill seeding (undo opt-out)\n    repair-official     Backfill or restore official optional skills from repo\n                        source\n    publish             Publish a skill to a registry\n    snapshot            Export/import skill configurations\n    tap                 Manage skill sources\n    config              Interactive skill configuration — enable/disable\n                        individual skills\n\noptions:\n  -h, --help            show this help message and exit\n"
-        },
-        "skills inspect": {
-          "exit": 0,
-          "text": "usage: hermes skills inspect [-h] identifier\n\npositional arguments:\n  identifier  Skill identifier\n\noptions:\n  -h, --help  show this help message and exit\n"
         },
         "skills install": {
           "exit": 0,
@@ -118,6 +106,10 @@
           "exit": 0,
           "text": "usage: hermes skills list [-h] [--source {all,hub,builtin,local}]\n                          [--enabled-only]\n\noptions:\n  -h, --help            show this help message and exit\n  --source {all,hub,builtin,local}\n  --enabled-only        Hide disabled skills. Use with -p <profile> to see\n                        exactly which skills will load for that profile.\n"
         },
+        "skills inspect": {
+          "exit": 0,
+          "text": "usage: hermes skills inspect [-h] identifier\n\npositional arguments:\n  identifier  Skill identifier\n\noptions:\n  -h, --help  show this help message and exit\n"
+        },
         "skills update": {
           "exit": 0,
           "text": "usage: hermes skills update [-h] [--force] [name]\n\npositional arguments:\n  name        Specific skill to update (default: all outdated skills)\n\noptions:\n  -h, --help  show this help message and exit\n  --force     Overwrite skills you have edited locally (they are skipped by\n              default)\n"
@@ -125,6 +117,14 @@
         "skills uninstall": {
           "exit": 0,
           "text": "usage: hermes skills uninstall [-h] [--yes] name\n\npositional arguments:\n  name        Skill name to remove\n\noptions:\n  -h, --help  show this help message and exit\n  --yes, -y   Skip confirmation prompt\n"
+        },
+        "config": {
+          "exit": 0,
+          "text": "usage: hermes config [-h]\n                     {show,edit,get,set,unset,path,env-path,check,migrate} ...\n\nManage Hermes Agent configuration\n\npositional arguments:\n  {show,edit,get,set,unset,path,env-path,check,migrate}\n    show                Show current configuration\n    edit                Open config file in editor\n    get                 Print a resolved configuration value\n    set                 Set a configuration value\n    unset               Remove a configuration value\n    path                Print config file path\n    env-path            Print .env file path\n    check               Check for missing/outdated config\n    migrate             Update config with new options\n\noptions:\n  -h, --help            show this help message and exit\n"
+        },
+        "config set": {
+          "exit": 0,
+          "text": "usage: hermes config set [-h] [--force] [key] [value]\n\npositional arguments:\n  key         Configuration key (e.g., model, terminal.backend)\n  value       Value to set\n\noptions:\n  -h, --help  show this help message and exit\n  --force     Write a key the running version doesn't recognize: an unknown\n              path under a known section is otherwise refused, and an unknown\n              top-level key is written with a notice.\n"
         }
       }
     },
@@ -170,85 +170,60 @@
       "reason": "binary not on PATH"
     }
   },
+  "revision": {
+    "head": "1d3584bd0d7fe4b2995927e4501e5990c98d32a1",
+    "modified_vs_head": [],
+    "sha256": {
+      "README.md": "606645f5b9fa8554076c1fea4ac176d4e125fbeb9fcef202c0475a31f88113df",
+      "docs/install.md": "425106d278430f4f5fd0ff190677982fde41ddc2d2f652485c1d4fc276e10e93",
+      "docs/install-review/README.md.in": "0d2814e6cab36ca638a3fa346e63479cf0f1bf246bd85aa3ab59bd7166b204c6",
+      "docs/install-review/install.md": "30b34b1352ab1a8b6320043bd2b75b7da43008546eed558f4686dbea9438af0d"
+    }
+  },
   "documents": {
     "README.md": [
-      {
-        "command": "npx skills add tomkabel/tiltrank --skill tiltrank -g -a claude-code hermes-agent pi --copy -y",
-        "status": "skip",
-        "reason": "skills CLI help unavailable"
-      },
-      {
-        "command": "skills remove",
-        "status": "skip",
-        "reason": "skills help unavailable"
-      },
-      {
-        "command": "npx skills remove tiltrank -g -a claude-code hermes-agent pi -y",
-        "status": "skip",
-        "reason": "skills CLI help unavailable"
-      },
-      {
-        "command": "npx skills update -g",
-        "status": "skip",
-        "reason": "skills CLI help unavailable"
-      },
-      {
-        "command": "npx skills add",
-        "status": "skip",
-        "reason": "skills CLI help unavailable"
-      },
-      {
-        "command": "npx skills remove",
-        "status": "skip",
-        "reason": "skills CLI help unavailable"
-      },
-      {
-        "command": "npx skills@1.7.4 add tomkabel/tiltrank --skill tiltrank -g -a claude-code hermes-agent pi --copy -y",
-        "status": "skip",
-        "reason": "skills CLI help unavailable"
-      },
       {
         "command": "claude plugin marketplace add tomkabel/tiltrank",
         "status": "confirmed",
         "missing_flags": []
       },
       {
-        "command": "hermes config set",
+        "command": "claude plugin install tiltrank@tiltrank",
         "status": "confirmed",
         "missing_flags": []
       },
       {
-        "command": "pi install ./extensions",
+        "command": "claude plugin list",
         "status": "confirmed",
         "missing_flags": []
       },
       {
-        "command": "pi",
-        "status": "confirmed",
-        "missing_flags": []
-      },
-      {
-        "command": "pi",
-        "status": "confirmed",
-        "missing_flags": []
-      },
-      {
-        "command": "npx skills",
+        "command": "npx skills@1.11.0 add tomkabel/tiltrank --skill tiltrank --agent codex --project --copy",
         "status": "skip",
         "reason": "skills CLI help unavailable"
       },
       {
-        "command": "npx skills",
+        "command": "npx skills@1.11.0 list --agent codex",
         "status": "skip",
         "reason": "skills CLI help unavailable"
       },
       {
-        "command": "hermes config set",
+        "command": "pi install git:github.com/tomkabel/tiltrank",
         "status": "confirmed",
         "missing_flags": []
       },
       {
-        "command": "pi install ./extensions",
+        "command": "pi list",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills install tomkabel/tiltrank/skills/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills list --source hub",
         "status": "confirmed",
         "missing_flags": []
       },
@@ -258,15 +233,201 @@
         "missing_flags": []
       },
       {
-        "command": "claude plugin validate .claude/skills",
+        "command": "claude plugin validate . --strict",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude plugin validate skills --strict",
         "status": "confirmed",
         "missing_flags": []
       }
     ],
     "docs/install.md": [
       {
+        "command": "npx skills@1.11.0 add tomkabel/tiltrank --skill tiltrank --agent codex --project --copy",
         "status": "skip",
-        "reason": "document missing"
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "npx skills@1.11.0 list --agent codex",
+        "status": "skip",
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "npx skills@1.11.0 update tiltrank --project",
+        "status": "skip",
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "npx skills@1.11.0 remove tiltrank --agent codex",
+        "status": "skip",
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "pi install git:github.com/tomkabel/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "pi list",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "pi -e git:github.com/tomkabel/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "pi update git:github.com/tomkabel/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "pi remove git:github.com/tomkabel/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "pi list",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude plugin marketplace add tomkabel/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude plugin install tiltrank@tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude plugin list",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude --plugin-dir ./skills",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude plugin marketplace update tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude plugin update tiltrank@tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude plugin uninstall tiltrank@tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "claude plugin marketplace remove tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills inspect tomkabel/tiltrank/skills/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills install tomkabel/tiltrank/skills/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills list --source hub",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills update tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills uninstall tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills install tomkabel/tiltrank/skills/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills list --source hub",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes -s tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills install tomkabel/tiltrank/skills/tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes skills list --source hub",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "hermes -s tiltrank",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "gh skill install tomkabel/tiltrank tiltrank --agent claude-code --scope project",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "gh skill list --agent claude-code --scope project",
+        "status": "confirmed",
+        "missing_flags": []
+      },
+      {
+        "command": "npx skills@1.11.0 add tomkabel/tiltrank --skill tiltrank -a claude-code --copy",
+        "status": "skip",
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "npx skills@1.11.0 list -a claude-code",
+        "status": "skip",
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "npx skills@1.11.0 list -a claude-code",
+        "status": "skip",
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "npx skills@1.11.0 remove tiltrank -a claude-code",
+        "status": "skip",
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "npx skills@1.11.0 remove tiltrank -g -a claude-code",
+        "status": "skip",
+        "reason": "skills CLI help unavailable"
+      },
+      {
+        "command": "pi list",
+        "status": "confirmed",
+        "missing_flags": []
       }
     ],
     "docs/install-review/README.md.in": [
@@ -438,6 +599,109 @@
         "missing_flags": []
       }
     ]
+  },
+  "baseline": {
+    "revision": "73b6ec67bb7e5a1f60109c4d9bb2cfa1a888f29a",
+    "documents": {
+      "README.md": [
+        {
+          "command": "npx skills add tomkabel/tiltrank --skill tiltrank -g -a claude-code hermes-agent pi --copy -y",
+          "status": "skip",
+          "reason": "skills CLI help unavailable"
+        },
+        {
+          "command": "skills remove",
+          "status": "skip",
+          "reason": "skills help unavailable"
+        },
+        {
+          "command": "npx skills remove tiltrank -g -a claude-code hermes-agent pi -y",
+          "status": "skip",
+          "reason": "skills CLI help unavailable"
+        },
+        {
+          "command": "npx skills update -g",
+          "status": "skip",
+          "reason": "skills CLI help unavailable"
+        },
+        {
+          "command": "npx skills add",
+          "status": "skip",
+          "reason": "skills CLI help unavailable"
+        },
+        {
+          "command": "npx skills remove",
+          "status": "skip",
+          "reason": "skills CLI help unavailable"
+        },
+        {
+          "command": "npx skills@1.7.4 add tomkabel/tiltrank --skill tiltrank -g -a claude-code hermes-agent pi --copy -y",
+          "status": "skip",
+          "reason": "skills CLI help unavailable"
+        },
+        {
+          "command": "claude plugin marketplace add tomkabel/tiltrank",
+          "status": "confirmed",
+          "missing_flags": []
+        },
+        {
+          "command": "hermes config set",
+          "status": "confirmed",
+          "missing_flags": []
+        },
+        {
+          "command": "pi install ./extensions",
+          "status": "confirmed",
+          "missing_flags": []
+        },
+        {
+          "command": "pi",
+          "status": "confirmed",
+          "missing_flags": []
+        },
+        {
+          "command": "pi",
+          "status": "confirmed",
+          "missing_flags": []
+        },
+        {
+          "command": "npx skills",
+          "status": "skip",
+          "reason": "skills CLI help unavailable"
+        },
+        {
+          "command": "npx skills",
+          "status": "skip",
+          "reason": "skills CLI help unavailable"
+        },
+        {
+          "command": "hermes config set",
+          "status": "confirmed",
+          "missing_flags": []
+        },
+        {
+          "command": "pi install ./extensions",
+          "status": "confirmed",
+          "missing_flags": []
+        },
+        {
+          "command": "claude -p",
+          "status": "confirmed",
+          "missing_flags": []
+        },
+        {
+          "command": "claude plugin validate .claude/skills",
+          "status": "confirmed",
+          "missing_flags": []
+        }
+      ],
+      "docs/install.md": [
+        {
+          "status": "skip",
+          "reason": "document missing at baseline revision"
+        }
+      ]
+    }
   },
   "sources": {
     "superpowers": {
@@ -696,7 +960,7 @@
       "verdict": "refuted",
       "claim": "The original hard-coded-False checklist can grade new README text",
       "evidence": {
-        "source": "ux-critique.md:439-453",
+        "source": "docs/install-review/tiltrank-install-audit.md:58",
         "basis": "source inspection"
       },
       "required_for_18_20": false

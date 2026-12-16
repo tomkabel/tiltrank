@@ -70,7 +70,13 @@ def check_commands(text, snapshot, skills_help, version):
     tools = snapshot["tools"]
     text = re.sub(r"(?m)^(\s*)DISABLE_TELEMETRY=1\s+", r"\1", text)
     for command in install_claims.snippets(text):
-        words = shlex.split(command, comments=True)
+        try:
+            words = shlex.split(command, comments=True)
+        except ValueError as exc:
+            # An unbalanced quote is a broken example, not a gate crash:
+            # report it like any other command error and keep checking.
+            errors.append(command + ": cannot parse command (" + str(exc) + ")")
+            continue
         if words[0] == "npx":
             if words[1] != "skills@" + version:
                 errors.append(command + ": package pin differs from matrix")

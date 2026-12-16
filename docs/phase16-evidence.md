@@ -1,21 +1,48 @@
 # Phase 16 evidence — qualification, power and rollback (#48)
 
 Status: offline arithmetic and documentation green; **host evidence
-`UNVERIFIED`**. `verification/phase16.py` is 4/4 and the CLAUDE.md battery
-passes (ruff 0.17.3 run through `uvx` because `ruff` is not on PATH). No live
-model run was made, no host was qualified, and no release comparison cohort was
-collected for this phase.
+`UNVERIFIED`**. The original run of `verification/phase16.py` was 4/4 and the
+CLAUDE.md battery passed (ruff 0.17.3 run through `uvx` because `ruff` is not
+on PATH). No live model run was made, no host was qualified, and no release
+comparison cohort was collected for this phase.
 
 ## What exists
+
+### Original run
+
+The Phase 16 run (commit `0806f6a`) used these files. Digests are of the LF
+bytes; `git show 0806f6a:<path> | sha256sum` reproduces them (the
+qualification module then lived under `.claude/skills/tiltrank/scripts/eval/`).
 
 | Artifact | sha256 |
 |---|---|
 | `scripts/eval/qualification.py` | `e37be3549a22a3f945f19cb0dc7e4f2ae2b7d78145085b2268ebaa0afba95549` |
 | `docs/release-qualification.md` | `acb05eb1431bd9efeeb852a521a13a2dc6aea19d6c885e17cf505177efc78cb6` |
-| `verification/phase16.py` (frozen, unedited) | `89679e43e875a3f80af5a9f11d09775982760f84ded5ebae19f7117c4816381b` |
+| `verification/phase16.py` | `89679e43e875a3f80af5a9f11d09775982760f84ded5ebae19f7117c4816381b` |
 
-The verifier hash above is the hash of the file on disk: the value previously
-recorded here did not match it and has been corrected.
+None of these files is unchanged since that run:
+
+- The two PR #49 review rounds (`dd44dab`, `5505edd`) fixed
+  `qualification.py` (the Clopper-Pearson overflow past n ~ 1030 and the
+  degenerate McNemar case) and added the matching assertions to the verifier's
+  existing checks. The check count stayed at 4.
+- Phase 18b (`a7509c1`) moved the skill to `skills/tiltrank`: the verifier now
+  imports `ROOT`/`SKILL` from `verification/paths.py`, and the release doc's
+  command path changed. No check or expected value changed.
+- This record added check 16e, which binds the table below.
+
+### Current verifier
+
+| File | SHA-256 |
+|---|---|
+| `verification/phase16.py` | `0654ed5d81cc7bc242a84a9806ccb63fd3603d296c6067a96903a32be9ba0a20` |
+
+Check 16e recomputes this digest (CRLF folded to LF) and fails when the
+verifier no longer matches it: re-run the verifier and update the table in the
+same commit. Only the verifier is bound. Binding `qualification.py` too would
+make every phase 16 case in `verification/mutation_selftest.py` go red through
+the digest check rather than the behaviour it mutates. Current verification:
+`verification/phase16.py` is **5/5**.
 
 ## What is measured offline
 

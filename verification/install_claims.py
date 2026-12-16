@@ -2,6 +2,7 @@
 """Snapshot installer help and check documented installer commands without running them."""
 
 import datetime
+import hashlib
 import json
 import re
 import shlex
@@ -15,15 +16,46 @@ DOCS = (ROOT / "README.md", ROOT / "docs/install.md", ROOT / "docs/install-revie
 GATE_DOCS = {"docs/install-review/README.md.in", "docs/install-review/install.md"}
 COMMAND = re.compile(r"^(?:npx\s+skills(?:@[^\s]+)?|claude|pi|hermes|gh|skills)(?:\s|$)")
 FLAG = re.compile(r"(?<![\w-])--?[A-Za-z][A-Za-z0-9-]*")
+# The shipped install instructions before phases 17-22: the merge-base with
+# main (PR #49). Baseline rows are checked from this revision's blobs, so they
+# stay a fixed reference however the working tree changes.
+BASELINE_REVISION = "73b6ec67bb7e5a1f60109c4d9bb2cfa1a888f29a"
+BASELINE_DOCS = ("README.md", "docs/install.md")
 GROUPS = {"claude plugin", "claude plugin marketplace", "hermes skills", "hermes config", "gh skill"}
 
 
 def run(argv):
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=20, errors="replace")
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=60, errors="replace")  # hermes help takes ~20s cold
         return {"exit": result.returncode, "text": result.stdout + result.stderr}
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"exit": None, "text": str(exc)}
+
+
+def git(*args):
+    try:
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def text_at(revision, rel):
+    """A document's text at a git revision, or None when it did not exist."""
+    result = git("show", f"{revision}:{rel}")
+    return result.stdout if result is not None and result.returncode == 0 else None
+
+
+def reviewed_revision():
+    """Identify the bytes the `documents` rows were checked against."""
+    head = git("rev-parse", "HEAD")
+    names = [str(path.relative_to(ROOT)) for path in DOCS]
+    status = git("status", "--porcelain", "--", *names)
+    return {
+        "head": head.stdout.strip() if head is not None and head.returncode == 0 else None,
+        "modified_vs_head": sorted(line[3:] for line in status.stdout.splitlines()) if status is not None else None,
+        "sha256": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() if (ROOT / name).exists() else None
+                   for name in names},
+    }
 
 
 def snippets(text):
@@ -65,7 +97,6 @@ def check_command(command, snapshots, invoke):
         status = "skip" if snapshots.get(tool, {}).get("status") == "skip" else "unverified"
         return {"command": command, "status": status, "reason": f"{tool} help unavailable"}
     help_text = snapshots[tool]["help"]["text"]
-    help_texts = [help_text]
     prefix = [tool]
     index = 1
     while index < len(words) and not words[index].startswith("-"):
@@ -82,11 +113,14 @@ def check_command(command, snapshots, invoke):
         if help_result["exit"] != 0:
             return {"command": command, "status": "unverified", "reason": f"help failed: {' '.join(prefix)}"}
         help_text = help_result["text"]
-        help_texts.append(help_text)
         index += 1
     if " ".join(prefix) in GROUPS and index == len(words):
         return {"command": command, "status": "unverified", "reason": "incomplete subcommand"}
-    known = set().union(*(set(FLAG.findall(text)) for text in help_texts))
+    # Only the resolved command's own help counts: a flag that only a parent
+    # lists (`claude --model`) is not accepted by `claude plugin install`.
+    # CLIs that do pass flags down print them in the leaf help (gh's
+    # "INHERITED FLAGS"), so nothing real is lost.
+    known = set(FLAG.findall(help_text))
     trailing = words[index:]
     if "--" in trailing:
         trailing = trailing[:trailing.index("--")]
@@ -116,7 +150,7 @@ def claim_ledger():
         ("U-telemetry", "confirmed", "DISABLE_TELEMETRY=1 also suppresses Vercel skills security audit requests", audit + ":23", True, "Vercel documentation"),
         ("U-lock-scope", "confirmed", "The v2 lock is project-scoped and a CLI version pin does not pin skill revision", audit + ":23", True, "Vercel documentation and local lock"),
         ("U-hermes-windows-1340", "unverified", "Issue 1340 establishes a Windows HERMES_HOME bug", plan, False, "issue not independently verified"),
-        ("U-audit-script", "refuted", "The original hard-coded-False checklist can grade new README text", "ux-critique.md:439-453", False, "source inspection"),
+        ("U-audit-script", "refuted", "The original hard-coded-False checklist can grade new README text", "docs/install-review/tiltrank-install-audit.md:58", False, "source inspection"),
         ("U-word-counts", "stale", "Counts from the truncated fetch represent the complete README", audit + ":10", False, "complete README digest and recount"),
         ("U-peer-comparisons", "unverified", "Peer counts imply relative conversion or quality", audit + ":54", False, "not established by evidence"),
         ("A-1", "confirmed", "A bare Pi skill copy lacks the menu provided by the extension", audit + ":17,165", True, "local package transcript and skill contract"),
@@ -170,7 +204,8 @@ def normalise_sources(ledger):
 def phase_gate(claims, checks):
     blocked_claims = [row["id"] for row in claims
                       if row["required_for_18_20"] and row["verdict"] == "unverified"]
-    blocked_commands = [f"{doc}: {item['command']} ({item['status']})"
+    # A document-level skip (the guide is missing) has a reason, not a command.
+    blocked_commands = [f"{doc}: {item.get('command') or item['reason']} ({item['status']})"
                         for doc, items in checks.items() if doc in GATE_DOCS
                         for item in items if item["status"] != "confirmed"]
     return {"status": "unverified" if blocked_claims or blocked_commands else "confirmed",
@@ -200,11 +235,18 @@ def main():
         name = str(path.relative_to(ROOT))
         checks[name] = ([check_command(command, snapshots, cached_help) for command in snippets(path.read_text())]
                         if path.exists() else [{"status": "skip", "reason": "document missing"}])
+    baseline = {}
+    for rel in BASELINE_DOCS:
+        text = text_at(BASELINE_REVISION, rel)
+        baseline[rel] = ([check_command(command, snapshots, cached_help) for command in snippets(text)]
+                         if text is not None else [{"status": "skip", "reason": "document missing at baseline revision"}])
     source_path = ROOT / "docs/install-review/sources.json"
     sources = json.loads(source_path.read_text())
     claims = claim_ledger()
     gate = phase_gate(claims, checks)
-    result = {"date": now, "tools": snapshots, "documents": checks,
+    result = {"date": now, "tools": snapshots,
+              "revision": reviewed_revision(), "documents": checks,
+              "baseline": {"revision": BASELINE_REVISION, "documents": baseline},
               "sources": normalise_sources(sources),
               "claims": claims, "phase_gate": gate}
     target = ROOT / "verification/install-claims.json"

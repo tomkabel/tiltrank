@@ -8,6 +8,8 @@ import hashlib
 import json
 import os
 import pathlib
+import posixpath
+import re
 import shutil
 
 SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -165,6 +167,27 @@ def _strip_comment(line: str) -> str:
     return line
 
 
+class PathExpansionError(ValueError):
+    """A configured `~` or `~user` path names a home that cannot be resolved.
+
+    `Path.expanduser()` raises RuntimeError for `~no_such_account/skills` (and
+    for `~` with no home at all). That is a defect in one configured value,
+    so it is reported against that value and inspection carries on.
+    """
+
+    def __init__(self, entry: str, cause: Exception) -> None:
+        super().__init__(f"cannot resolve the home directory in {entry!r}: {cause}")
+        self.entry = entry
+
+
+def _expand_user(entry) -> pathlib.Path:
+    """`Path(entry).expanduser()`, with failure raised as :class:`PathExpansionError`."""
+    try:
+        return pathlib.Path(entry).expanduser()
+    except RuntimeError as exc:
+        raise PathExpansionError(str(entry), exc) from exc
+
+
 def _expand_home(entry: str) -> str:
     """Expand a leading `~` against the process home, as Hermes does.
 
@@ -173,9 +196,10 @@ def _expand_home(entry: str) -> str:
     the working directory and never found. Any other entry keeps the exact
     string the config wrote: a diagnosis must quote the user's own path, not a
     normalised one (no dropped trailing slash, no flipped separators).
+    Raises :class:`PathExpansionError` when the home cannot be resolved.
     """
     if entry.startswith("~"):
-        return str(pathlib.Path(entry).expanduser())
+        return str(_expand_user(entry))
     return entry
 
 
@@ -218,9 +242,31 @@ def _hermes_external_dirs(profile_dir) -> list[str]:
 
 
 def _parse_external_dirs(text: str) -> list[str]:
+    """`skills.external_dirs` with `~` expanded; see :func:`_external_dir_entries`.
+
+    An entry whose home cannot be resolved raises :class:`PathExpansionError`
+    (a ValueError), which the legacy readers report as a config error.
+    """
+    return [_expand_home(entry) for entry in _external_dir_entries(text)]
+
+
+def _external_dir_entries(text: str) -> list[str]:
+    """The `skills.external_dirs` entries exactly as written (unquoted, unexpanded).
+
+    Scope follows YAML's relative indentation, not a fixed width: the first
+    child line under the top-level `skills:` fixes the indent of its direct
+    keys, and only an `external_dirs:` key at exactly that indent is read, so
+    `skills.other.external_dirs` contributes nothing. A block list belongs to
+    the key until a line at or left of the key's own indent that is not one of
+    its items (a sibling such as `disabled:`, or a parent key). Items may sit
+    deeper than the key or, as YAML allows, at the key's indent; the first
+    item fixes the item indent, and deeper lines are nested content, not paths.
+    """
     dirs: list[str] = []
     in_skills = False
-    in_external = False
+    child_indent: int | None = None  # indent of direct children of `skills:`
+    key_indent: int | None = None  # indent of the open `external_dirs:` key
+    item_indent: int | None = None  # indent of that key's `- ` items
     for raw in text.splitlines():
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
@@ -232,26 +278,31 @@ def _parse_external_dirs(text: str) -> list[str]:
         stripped = line.strip()
         if indent == 0:
             in_skills = stripped == "skills:" or stripped.startswith("skills: ")
-            in_external = False
+            child_indent = key_indent = item_indent = None
             continue
         if not in_skills:
             continue
-        if in_external:
-            if stripped.startswith("- "):
-                dirs.append(_expand_home(_unquote(stripped[2:])))
+        if key_indent is not None:
+            if (
+                stripped.startswith("- ")
+                and indent >= key_indent
+                and item_indent in (None, indent)
+            ):
+                item_indent = indent
+                dirs.append(_unquote(stripped[2:]))
                 continue
-            if indent <= 2:  # a sibling key ends the list
-                in_external = False
-            else:
-                continue
-        if stripped.startswith("external_dirs:"):
-            rest = stripped[len("external_dirs:") :].strip()
-            if rest.startswith("[") and rest.endswith("]"):
-                for item in _split_flow_list(rest[1:-1]):
-                    dirs.append(_expand_home(_unquote(item)))
-                in_external = False
-            else:
-                in_external = True
+            if indent > key_indent:
+                continue  # nested content inside the list, not an entry
+            key_indent = item_indent = None  # a sibling or parent key closes it
+        if child_indent is None:
+            child_indent = indent
+        if indent != child_indent or not stripped.startswith("external_dirs:"):
+            continue
+        rest = stripped[len("external_dirs:") :].strip()
+        if rest.startswith("[") and rest.endswith("]"):
+            dirs.extend(_unquote(item) for item in _split_flow_list(rest[1:-1]))
+        elif not rest:
+            key_indent = indent
     return dirs
 
 
@@ -309,16 +360,151 @@ def _pi_package_source(entry) -> str | None:
     return None
 
 
+# Where this package's resources sit relative to its root (package.json `pi`).
+PI_SKILL_FILE = "skills/tiltrank/SKILL.md"
+PI_EXTENSION_FILE = "extensions/tiltrank.ts"
+
+
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    """A minimatch-style glob as a regex: `*`/`?` stay inside one path segment,
+    `**` crosses segments (`**/` also matches no directory), `[...]` is a
+    character class and `{a,b}` an alternation."""
+    out: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if pattern.startswith("**/", index):
+            out.append("(?:.*/)?")
+            index += 3
+            continue
+        if pattern.startswith("**", index):
+            out.append(".*")
+            index += 2
+            continue
+        if char == "*":
+            out.append("[^/]*")
+        elif char == "?":
+            out.append("[^/]")
+        elif char == "[" and "]" in pattern[index + 2 :]:
+            end = pattern.index("]", index + 2)
+            body = pattern[index + 1 : end]
+            if body[:1] == "!":
+                body = "^" + body[1:]
+            out.append("[" + body.replace("\\", "\\\\") + "]")
+            index = end + 1
+            continue
+        elif char == "{" and "}" in pattern[index:]:
+            end = pattern.index("}", index)
+            options = pattern[index + 1 : end].split(",")
+            out.append(
+                "(?:" + "|".join(_glob_regex(o).pattern[4:-3] for o in options) + ")"
+            )
+            index = end + 1
+            continue
+        else:
+            out.append(re.escape(char))
+        index += 1
+    return re.compile("(?s:" + "".join(out) + r")\Z")
+
+
+def _norm_pattern(pattern: str) -> str:
+    pattern = pattern.replace("\\", "/")
+    return posixpath.normpath(pattern) if pattern else pattern
+
+
+def _filter_subjects(root: pathlib.Path | None, rel: str) -> list[str]:
+    """The strings pi matches a resource against: its path relative to the
+    package root, its basename and its absolute path; for a skill's SKILL.md
+    also the same three for the skill directory."""
+    subjects = [rel, posixpath.basename(rel)]
+    if root is not None:
+        subjects.append((root / rel).as_posix())
+    if posixpath.basename(rel) == "SKILL.md":
+        parent = posixpath.dirname(rel)
+        subjects += [parent, posixpath.basename(parent)]
+        if root is not None:
+            subjects.append((root / parent).as_posix())
+    return subjects
+
+
+def _pi_filter_admits(patterns, root: pathlib.Path | None, rel: str) -> bool:
+    """Whether a packages[] object-form filter lets pi load one resource.
+
+    Mirrors pi's `applyPatterns` for a single file: an absent filter loads
+    everything; `[]` loads nothing; plain patterns select (all, when there are
+    none); `!glob` excludes; `+path` force-includes an exact path; `-path`
+    force-excludes one, last and strongest.
+    """
+    if patterns is None:
+        return True
+    if not patterns:
+        return False
+    subjects = _filter_subjects(root, rel)
+    exact = {s.removeprefix("./") for s in subjects}
+
+    def globbed(globs: list[str]) -> bool:
+        return any(
+            _glob_regex(_norm_pattern(g)).match(s) for g in globs for s in subjects
+        )
+
+    def exactly(paths: list[str]) -> bool:
+        return any(_norm_pattern(p.removeprefix("./")) in exact for p in paths)
+
+    def kind(prefix: str) -> list[str]:
+        return [p[1:] for p in patterns if p.startswith(prefix)]
+
+    includes = [p for p in patterns if p[:1] not in ("!", "+", "-")]
+    enabled = not includes or globbed(includes)
+    if enabled and globbed(kind("!")):
+        enabled = False
+    if not enabled and exactly(kind("+")):
+        enabled = True
+    if exactly(kind("-")):
+        enabled = False
+    return enabled
+
+
+class PiPackage:
+    """One settings.json packages[] entry: its source and per-type filters.
+
+    The object form narrows what loads from the package (`"skills": []` loads
+    no skill from it); a string entry, or an absent key, loads everything the
+    package declares. A filter that is not a list of strings is not one pi
+    can apply, so it is treated as absent.
+    """
+
+    def __init__(self, source: str, filters: dict | None = None) -> None:
+        self.source = source
+        self.filters = filters or {}
+
+    @classmethod
+    def from_entry(cls, entry) -> PiPackage | None:
+        source = _pi_package_source(entry)
+        if source is None:
+            return None
+        filters = {}
+        if isinstance(entry, dict):
+            for kind in ("skills", "extensions"):
+                value = entry.get(kind)
+                if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                    filters[kind] = value
+        return cls(source, filters)
+
+    def loads(self, kind: str, root: pathlib.Path | None, rel: str) -> bool:
+        return _pi_filter_admits(self.filters.get(kind), root, rel)
+
+
 def _pi_local_path(source: str, settings: pathlib.Path) -> pathlib.Path | None:
     """The filesystem path a local source names, or None for npm/git/URL sources.
 
     pi resolves a relative local path from the settings file that holds it,
     not from the working directory, and installs npm and git sources into its
-    own directories, so those have no path here to check.
+    own directories, so those have no path here to check. Raises
+    :class:`PathExpansionError` for a `~user` path whose home is unknown.
     """
     if source.startswith(PI_REMOTE_SOURCE_PREFIXES):
         return None
-    path = pathlib.Path(source).expanduser()
+    path = _expand_user(source)
     return path if path.is_absolute() else settings.parent / path
 
 
@@ -341,6 +527,17 @@ def _issue(code: str, path, recovery: str, **extra) -> dict:
     issue = {"code": code, "path": str(path), "recovery": recovery}
     issue.update(extra)
     return issue
+
+
+def _path_expansion_issue(exc: PathExpansionError, where: str) -> dict:
+    """A configured `~user` path that names no account: quote it, keep going."""
+    return _issue(
+        "config_error",
+        exc.entry,
+        f"Correct the {where}: {exc}. Use an absolute path or `~/` for your "
+        "own home directory.",
+        error=str(exc),
+    )
 
 
 def diagnose_profile(profile_dir, harness: str, checkout_root=None) -> list[dict]:
@@ -482,7 +679,12 @@ def _diagnose_hermes(profile: pathlib.Path, checkout_skill: pathlib.Path) -> lis
 def _diagnose_pi(profile: pathlib.Path, checkout_skill: pathlib.Path) -> list[dict]:
     issues: list[dict] = []
     settings, packages = _pi_packages(profile)
-    local = [(p, _pi_local_path(p, settings)) for p in packages]
+    local = []
+    for source in packages:
+        try:
+            local.append((source, _pi_local_path(source, settings)))
+        except PathExpansionError as exc:
+            issues.append(_path_expansion_issue(exc, "packages[] entry in pi settings"))
     # Presence means *this* extension, not any package: an unrelated extension
     # that exists must not hide a missing tiltrank. npm and git sources live in
     # pi's own directories, so they are identified by the package name they
@@ -725,17 +927,52 @@ def _real(path):
     return pathlib.Path(os.path.realpath(path))
 
 
+def _empty_report(profile, issues: list[dict]) -> dict:
+    return {
+        "status": "broken",
+        "profile": str(profile),
+        "loaded_path": None,
+        "loaded_path_status": "unknown",
+        "candidates": [],
+        "issues": issues,
+    }
+
+
+def _is_old_layout(path: pathlib.Path) -> bool:
+    """True when a link resolves into the pre-package `.claude/skills/tiltrank`.
+
+    Compared by trailing path components, so a target such as
+    `.claude/skills/tiltrank-worktree/skills/tiltrank` (already the new layout)
+    is not mistaken for it.
+    """
+    moved = path.is_symlink() or _real(path) != pathlib.Path(os.path.abspath(path))
+    return moved and _real(path).parts[-3:] == (".claude", "skills", "tiltrank")
+
+
+def _pi_extension_rel(path: pathlib.Path | None) -> str:
+    """The extension file's path inside a pi source, for filter matching."""
+    if path is not None and (path / "tiltrank.ts").is_file():
+        return "tiltrank.ts"  # an extension-only source (the old ./extensions)
+    return PI_EXTENSION_FILE
+
+
 def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
     """Inspect configured sources; a running session's actual load is not observable."""
     roots = {
-        "claude": pathlib.Path(environ.get("CLAUDE_CONFIG_DIR") or home / ".claude"),
-        "hermes": pathlib.Path(environ.get("HERMES_HOME") or home / ".hermes"),
-        "pi": pathlib.Path(environ.get("PI_CODING_AGENT_DIR") or home / ".pi/agent"),
+        "claude": environ.get("CLAUDE_CONFIG_DIR") or home / ".claude",
+        "hermes": environ.get("HERMES_HOME") or home / ".hermes",
+        "pi": environ.get("PI_CODING_AGENT_DIR") or home / ".pi/agent",
     }
-    root = roots[host].expanduser()
+    try:
+        root = _expand_user(roots[host])
+    except PathExpansionError as exc:
+        # One unresolvable override breaks this host's report, not the run.
+        return _empty_report(
+            exc.entry, [_path_expansion_issue(exc, f"{host} profile directory")]
+        )
     issues = []
     candidates = []
-    packages = []
+    packages: list[tuple[PiPackage, pathlib.Path | None]] = []
     external_candidates = set()
     if host == "claude":
         candidates.append(root / "skills/tiltrank")
@@ -771,26 +1008,12 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
         try:
             config = root / "config.yaml"
             external = (
-                _parse_external_dirs(config.read_text(encoding="utf-8"))
+                _external_dir_entries(config.read_text(encoding="utf-8"))
                 if config.is_file()
                 else []
             )
-            for entry in external:
-                directory = pathlib.Path(entry)
-                if not directory.is_absolute():
-                    directory = root / directory
-                if not directory.is_dir():
-                    issues.append(
-                        _issue(
-                            "missing_directory",
-                            directory,
-                            "Correct the skills.external_dirs entry in the Hermes config.",
-                        )
-                    )
-                else:
-                    candidates.append(directory / "tiltrank")
-                    external_candidates.add(directory / "tiltrank")
         except (OSError, UnicodeDecodeError, ValueError) as exc:
+            external = []
             issues.append(
                 _issue(
                     "config_error",
@@ -798,6 +1021,25 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                     f"Correct the Hermes config: {exc}",
                 )
             )
+        for entry in external:
+            try:
+                directory = pathlib.Path(_expand_home(entry))
+            except PathExpansionError as exc:
+                issues.append(_path_expansion_issue(exc, "skills.external_dirs entry"))
+                continue
+            if not directory.is_absolute():
+                directory = root / directory
+            if not directory.is_dir():
+                issues.append(
+                    _issue(
+                        "missing_directory",
+                        directory,
+                        "Correct the skills.external_dirs entry in the Hermes config.",
+                    )
+                )
+            else:
+                candidates.append(directory / "tiltrank")
+                external_candidates.add(directory / "tiltrank")
     else:
         candidates.append(root / "skills/tiltrank")
         settings = root / "settings.json"
@@ -811,11 +1053,23 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                 )
             )
         entries = data.get("packages", []) if isinstance(data, dict) else []
-        if isinstance(entries, list):
-            packages = [s for entry in entries if (s := _pi_package_source(entry))]
-        for source in packages:
-            path = _pi_local_path(source, settings)
-            if path and path.is_dir() and (path / "skills/tiltrank/SKILL.md").is_file():
+        for entry in entries if isinstance(entries, list) else []:
+            package = PiPackage.from_entry(entry)
+            if package is None:
+                continue
+            try:
+                packages.append((package, _pi_local_path(package.source, settings)))
+            except PathExpansionError as exc:
+                issues.append(
+                    _path_expansion_issue(exc, "packages[] entry in pi settings")
+                )
+        for package, path in packages:
+            if (
+                path
+                and path.is_dir()
+                and (path / PI_SKILL_FILE).is_file()
+                and package.loads("skills", path, PI_SKILL_FILE)
+            ):
                 candidates.append(path / "skills/tiltrank")
 
     found = [p for p in candidates if (p / "SKILL.md").is_file()]
@@ -826,9 +1080,7 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                     "broken_link", path, "Repair this link or install the skill again."
                 )
             )
-        if (
-            path.is_symlink() or _real(path) != pathlib.Path(os.path.abspath(path))
-        ) and ".claude/skills/tiltrank" in _real(path).as_posix():
+        if _is_old_layout(path):
             issues.append(
                 _issue(
                     "old_link",
@@ -845,12 +1097,18 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                 paths=[str(p) for p in found],
             )
         )
+    # A remote tiltrank package whose skill pi would load. Its files live in
+    # pi's own install directories, which this check does not resolve, so the
+    # package stays unverified even when a standalone copy elsewhere matches:
+    # that copy is reported as a candidate with its own hashes, but it proves
+    # nothing about what the configured package supplies.
     remote_pi = host == "pi" and any(
-        _pi_local_path(source, root / "settings.json") is None
-        and _remote_package_name(source) == PI_PACKAGE_NAME
-        for source in packages
+        path is None
+        and _remote_package_name(package.source) == PI_PACKAGE_NAME
+        and package.loads("skills", None, PI_SKILL_FILE)
+        for package, path in packages
     )
-    if not found and remote_pi:
+    if remote_pi:
         issues.append(
             _issue(
                 "source_unresolved",
@@ -874,16 +1132,19 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
             )
         )
     if host == "pi":
-        local_sources = [
-            (s, _pi_local_path(s, root / "settings.json")) for s in packages
-        ]
+        # Presence means this extension, loaded: the right package (by name for
+        # npm/git, by its files for a local path) and not filtered out.
         present = [
-            (s, p)
-            for s, p in local_sources
+            (package, path)
+            for package, path in packages
             if (
-                _remote_package_name(s) == PI_PACKAGE_NAME
-                if p is None
-                else _is_tiltrank_dir(p)
+                _remote_package_name(package.source) == PI_PACKAGE_NAME
+                if path is None
+                else _is_tiltrank_dir(path)
+            )
+            and (
+                (path is not None and path.is_file())
+                or package.loads("extensions", path, _pi_extension_rel(path))
             )
         ]
         if not present:
@@ -895,10 +1156,10 @@ def inspect_host(host: str, home: pathlib.Path, environ, manifest=None) -> dict:
                 )
             )
         legacy = [
-            s
-            for s, p in present
-            if (p is not None and p.name == "extensions")
-            or s.rstrip("/").endswith("/extensions")
+            package.source
+            for package, path in present
+            if (path is not None and path.name == "extensions")
+            or package.source.rstrip("/").endswith("/extensions")
         ]
         if legacy and len(present) > len(legacy):
             issues.append(

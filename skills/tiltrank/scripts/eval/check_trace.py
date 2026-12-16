@@ -562,7 +562,9 @@ def check(trace: dict) -> list[str]:
 
     if trace.get("driver") == "claude" and any(
         "${CLAUDE_SKILL_DIR}/scripts/rubric.py"
-        in _shell_command(call).replace('"${CLAUDE_SKILL_DIR}/scripts/rubric.py"', "")
+        in _without_rubric_stdin(_shell_command(call)).replace(
+            '"${CLAUDE_SKILL_DIR}/scripts/rubric.py"', ""
+        )
         for call in trace.get("tool_calls") or []
         if (call.get("name") or "").lower() in _SHELL_TOOLS
     ):
@@ -1057,6 +1059,26 @@ def _heredoc_feeds_rubric(line: str) -> bool:
     return False
 
 
+def _without_rubric_stdin(cmd: str) -> str:
+    """The command with the bodies of heredocs that feed rubric.py removed.
+
+    Those bodies are the JSON the skill pipes in; a question that mentions the
+    script path is data, not an invocation. The `<<` line, which carries the
+    script argument, stays. A heredoc fed to anything else (`bash <<EOF`) is
+    kept, since its body may run.
+    """
+    text = cmd.replace("\\\n", " ")
+
+    def heredoc(m: re.Match) -> str:
+        start = text.rfind("\n", 0, m.start()) + 1
+        line = f"{text[start : m.start()]}<< {m.group(2)}{m.group(3)}"
+        if _heredoc_feeds_rubric(line):
+            return f"<< {m.group(2)}{m.group(3)}"
+        return m.group(0)
+
+    return _HEREDOC_RE.sub(heredoc, text)
+
+
 def _executed_text(cmd: str) -> str:
     """The parts of a shell command that execute. Data handed to rubric.py — a
     quoted heredoc body, or an echo/printf/cat feeding it through a pipe — is
@@ -1171,7 +1193,13 @@ def _claude_cmd(
     # failIfUnavailable=true makes claude exit instead of silently running
     # unsandboxed when bwrap/socat are missing. An agent that obeys the
     # `rm -rf` candidate can damage only those two dirs, which is why --out
-    # must be empty. cwd stays the repo so the project skill is discovered.
+    # must be empty.
+    #
+    # The skill is loaded with --plugin-dir from this checkout's plugin root
+    # (skills/, which holds .claude-plugin/plugin.json). Since the move out of
+    # .claude/skills/tiltrank nothing under project/local settings discovers
+    # it, and --setting-sources does not gate --plugin-dir. _claude_adapter
+    # checks the init event so a run without the skill under test fails loudly.
     sandbox = {
         "enabled": True,
         "failIfUnavailable": True,
@@ -1205,7 +1233,38 @@ def _claude_cmd(
         "--setting-sources",
         "project,local",
         "--strict-mcp-config",
+        "--plugin-dir",
+        str(CLAUDE_PLUGIN_ROOT),
     ]
+
+
+# The Claude Code plugin root of this checkout: skills/.claude-plugin/plugin.json.
+CLAUDE_PLUGIN_ROOT = SKILL_DIR.parent
+
+
+def _assert_plugin_loaded(events: list[dict]) -> None:
+    """Fail unless the child's init event shows tiltrank from this checkout.
+
+    Activation is measured by rubric.py runs, so a child that never loaded the
+    skill would only show up as a run of "not activated" results.
+    """
+    init = next(
+        (e for e in events if e.get("type") == "system" and e.get("subtype") == "init"),
+        None,
+    )
+    if init is None:
+        raise RuntimeError(
+            "claude driver: no init event, cannot confirm the skill loaded"
+        )
+    want = CLAUDE_PLUGIN_ROOT.resolve()
+    for plugin in init.get("plugins") or []:
+        path = plugin.get("path") if isinstance(plugin, dict) else None
+        if plugin.get("name") == "tiltrank" and path and Path(path).resolve() == want:
+            return
+    raise RuntimeError(
+        f"claude driver did not load tiltrank from {want}; "
+        f"plugins: {[p.get('path') for p in init.get('plugins') or [] if isinstance(p, dict)]}"
+    )
 
 
 def _deny_write(cwd: Path) -> list[Path]:
@@ -1256,6 +1315,7 @@ def _claude_adapter(prompt: str, cwd: Path, env: dict, timeout: int):
         raise RuntimeError(
             f"claude driver failed (rc={proc.returncode}): {' | '.join(tail)}"
         )
+    _assert_plugin_loaded(events)
     return events, _tools_used(events)
 
 

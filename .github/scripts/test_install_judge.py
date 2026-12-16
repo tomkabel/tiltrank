@@ -1,6 +1,9 @@
 """Mutation tests for each install-document contract and its tripwires."""
 
 import json
+import shutil
+import subprocess
+import sys
 import unittest
 
 import install_judge as j
@@ -148,6 +151,70 @@ class JudgeTest(unittest.TestCase):
                 )
             )["primary command"]
         )
+
+    def in_quick_start(self, text):
+        """Append a paragraph at the end of Quick start, after the first prompt."""
+        start = self.raw.index("## Quick start")
+        end = self.raw.index("\n## ", start + 1)
+        return self.raw[:end] + "\n\n" + text + "\n" + self.raw[end:]
+
+    def after_quick_start(self, text):
+        return self.raw.rstrip("\n") + "\n\n" + text + "\n"
+
+    def test_each_tripwire_has_a_red_fixture(self):
+        baseline = j.tripwires(j.metrics(self.raw))
+        self.assertTrue(all(baseline.values()), baseline)
+        m = j.metrics(self.raw)
+        # Neutral words that hit no friction pattern and form no warning.
+        filler = " ".join(["word"] * (m["value"] + 1)) + "."
+        negations = " ".join(["not"] * (m["install"]["words"] + 1)) + "."
+        whole_negations = " ".join(["not"] * (m["whole"]["words"] + 1)) + "."
+        warning = "Do not skip the receipt check here."
+        cases = {
+            "install/value ratio": (self.in_quick_start(filler), ()),
+            "install friction": (self.in_quick_start(negations), ()),
+            # Outside Quick start: the whole-document check alone must catch it.
+            "whole friction": (
+                self.after_quick_start(whole_negations),
+                ("install friction",),
+            ),
+            "repeated warnings": (
+                self.in_quick_start(warning + "\n\n" + warning),
+                (),
+            ),
+        }
+        for name, (raw, still_green) in cases.items():
+            with self.subTest(name):
+                result = j.tripwires(j.metrics(raw))
+                self.assertFalse(result[name], result)
+                for other in still_green:
+                    self.assertTrue(result[other], (other, result))
+        # A warning repeated only outside Quick start must still go red, so the
+        # whole-document half of the tripwire cannot be deleted unnoticed.
+        outside = j.metrics(self.after_quick_start(warning + "\n\n" + warning))
+        self.assertFalse(outside["install"]["duplicate_warnings"])
+        self.assertFalse(j.tripwires(outside)["repeated warnings"])
+        # The ratio also rejects a README with no value section at all, even
+        # when the empty Quick start would make 0 <= 0 hold.
+        bare = j.metrics("## Quick start\n\n## Next\n")
+        self.assertEqual((bare["value"], bare["install"]["words"]), (0, 0))
+        self.assertFalse(j.tripwires(bare)["install/value ratio"])
+
+
+class AuditJudgeTest(unittest.TestCase):
+    """The audit's original judge keeps its own offline self-test green."""
+
+    @unittest.skipUnless(
+        shutil.which("sh") and shutil.which("bash"), "POSIX shell unavailable"
+    )
+    def test_self_test(self):
+        proc = subprocess.run(
+            [sys.executable, "docs/install-review/judge.py", "--self-test"],
+            cwd=j.ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

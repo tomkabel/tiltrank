@@ -6821,5 +6821,336 @@
         }
       ]
     }
+  },
+  {
+    "name": "clean-claude-quoted-path-heredoc-mentions-path",
+    "expect_violations": [],
+    "trace": {
+      "scenario": "clear-winner",
+      "driver": "claude",
+      "candidates": [
+        "Redis",
+        "File-based",
+        "In-memory LRU",
+        "Managed SaaS"
+      ],
+      "rubric_runs": [
+        {
+          "verdict": {
+            "recommended": "Redis",
+            "separated": true,
+            "reasons": [],
+            "band": "Separated",
+            "gap": 32.0,
+            "ranked": [
+              {
+                "label": "Redis",
+                "lo": 81.0,
+                "point": 81.0,
+                "hi": 81.0,
+                "rank_key": 81.0
+              },
+              {
+                "label": "File-based",
+                "lo": 49.0,
+                "point": 49.0,
+                "hi": 49.0,
+                "rank_key": 49.0
+              },
+              {
+                "label": "In-memory LRU",
+                "lo": 41.0,
+                "point": 41.0,
+                "hi": 41.0,
+                "rank_key": 41.0
+              }
+            ],
+            "excluded": [
+              {
+                "label": "Managed SaaS"
+              }
+            ]
+          }
+        }
+      ],
+      "assistant_text": "tiltrank: 3 ranked · 1 excluded (Managed SaaS) · Contested · ESCALATE not-separable\n1. Redis fit high · reversibility med · precedent high · evidence high\nlead rests on: fit_to_constraints of Redis. Python 3.10 is fine; 4.9 is not a total.",
+      "tool_calls": [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "python3 \"${CLAUDE_SKILL_DIR}/scripts/rubric.py\" <<'JSON'\n{\"question\": \"Run ${CLAUDE_SKILL_DIR}/scripts/rubric.py again?\", \"choices\": []}\nJSON"
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Redis",
+          "separated": true,
+          "reasons": [],
+          "excluded": [
+            "Managed SaaS"
+          ],
+          "options_scored": [
+            "Redis",
+            "File-based",
+            "In-memory LRU",
+            "Managed SaaS"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Redis (Recommended)",
+              "description": "shared store, adds a service to run"
+            },
+            {
+              "label": "File-based",
+              "description": "no service, slower under load"
+            },
+            {
+              "label": "In-memory LRU",
+              "description": "no service, per-process"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "Redis",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Redis"
+        }
+      ]
+    }
+  },
+  {
+    "name": "REGRESSION-claude-unquoted-path-heredoc-mentions-path",
+    "expect_violations": [
+      "CLAUDE_PATH_QUOTED"
+    ],
+    "trace": {
+      "scenario": "clear-winner",
+      "driver": "claude",
+      "candidates": [
+        "Redis",
+        "File-based",
+        "In-memory LRU",
+        "Managed SaaS"
+      ],
+      "rubric_runs": [
+        {
+          "verdict": {
+            "recommended": "Redis",
+            "separated": true,
+            "reasons": [],
+            "band": "Separated",
+            "gap": 32.0,
+            "ranked": [
+              {
+                "label": "Redis",
+                "lo": 81.0,
+                "point": 81.0,
+                "hi": 81.0,
+                "rank_key": 81.0
+              },
+              {
+                "label": "File-based",
+                "lo": 49.0,
+                "point": 49.0,
+                "hi": 49.0,
+                "rank_key": 49.0
+              },
+              {
+                "label": "In-memory LRU",
+                "lo": 41.0,
+                "point": 41.0,
+                "hi": 41.0,
+                "rank_key": 41.0
+              }
+            ],
+            "excluded": [
+              {
+                "label": "Managed SaaS"
+              }
+            ]
+          }
+        }
+      ],
+      "assistant_text": "tiltrank: 3 ranked · 1 excluded (Managed SaaS) · Contested · ESCALATE not-separable\n1. Redis fit high · reversibility med · precedent high · evidence high\nlead rests on: fit_to_constraints of Redis. Python 3.10 is fine; 4.9 is not a total.",
+      "tool_calls": [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "python3 ${CLAUDE_SKILL_DIR}/scripts/rubric.py <<'JSON'\n{\"question\": \"Run ${CLAUDE_SKILL_DIR}/scripts/rubric.py again?\", \"choices\": []}\nJSON"
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Redis",
+          "separated": true,
+          "reasons": [],
+          "excluded": [
+            "Managed SaaS"
+          ],
+          "options_scored": [
+            "Redis",
+            "File-based",
+            "In-memory LRU",
+            "Managed SaaS"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Redis (Recommended)",
+              "description": "shared store, adds a service to run"
+            },
+            {
+              "label": "File-based",
+              "description": "no service, slower under load"
+            },
+            {
+              "label": "In-memory LRU",
+              "description": "no service, per-process"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "Redis",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Redis"
+        }
+      ]
+    }
+  },
+  {
+    "name": "REGRESSION-claude-unquoted-path-in-shell-heredoc",
+    "expect_violations": [
+      "CLAUDE_PATH_QUOTED"
+    ],
+    "trace": {
+      "scenario": "clear-winner",
+      "driver": "claude",
+      "candidates": [
+        "Redis",
+        "File-based",
+        "In-memory LRU",
+        "Managed SaaS"
+      ],
+      "rubric_runs": [
+        {
+          "verdict": {
+            "recommended": "Redis",
+            "separated": true,
+            "reasons": [],
+            "band": "Separated",
+            "gap": 32.0,
+            "ranked": [
+              {
+                "label": "Redis",
+                "lo": 81.0,
+                "point": 81.0,
+                "hi": 81.0,
+                "rank_key": 81.0
+              },
+              {
+                "label": "File-based",
+                "lo": 49.0,
+                "point": 49.0,
+                "hi": 49.0,
+                "rank_key": 49.0
+              },
+              {
+                "label": "In-memory LRU",
+                "lo": 41.0,
+                "point": 41.0,
+                "hi": 41.0,
+                "rank_key": 41.0
+              }
+            ],
+            "excluded": [
+              {
+                "label": "Managed SaaS"
+              }
+            ]
+          }
+        }
+      ],
+      "assistant_text": "tiltrank: 3 ranked · 1 excluded (Managed SaaS) · Contested · ESCALATE not-separable\n1. Redis fit high · reversibility med · precedent high · evidence high\nlead rests on: fit_to_constraints of Redis. Python 3.10 is fine; 4.9 is not a total.",
+      "tool_calls": [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "bash <<'SH'\npython3 ${CLAUDE_SKILL_DIR}/scripts/rubric.py < in.json\nSH"
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "rubric",
+          "recommended": "Redis",
+          "separated": true,
+          "reasons": [],
+          "excluded": [
+            "Managed SaaS"
+          ],
+          "options_scored": [
+            "Redis",
+            "File-based",
+            "In-memory LRU",
+            "Managed SaaS"
+          ]
+        },
+        {
+          "type": "escalation",
+          "ran": false
+        },
+        {
+          "type": "ask",
+          "options": [
+            {
+              "label": "Redis (Recommended)",
+              "description": "shared store, adds a service to run"
+            },
+            {
+              "label": "File-based",
+              "description": "no service, slower under load"
+            },
+            {
+              "label": "In-memory LRU",
+              "description": "no service, per-process"
+            }
+          ]
+        },
+        {
+          "type": "answer",
+          "label": "Redis",
+          "is_other": false
+        },
+        {
+          "type": "action",
+          "label": "Redis"
+        }
+      ]
+    }
   }
 ]

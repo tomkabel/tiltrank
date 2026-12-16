@@ -1,7 +1,7 @@
 # Install and onboarding remediation plan · phases 17–22
 
 Sources:
-- **U** = `ux-critique.md`. An outside model's README audit that scored 0/12 on its install contract. It worked from a README fetch truncated around L194, with no access to the repo.
+- **U** = an outside model's README critique that scored 0/12 on its install contract. It worked from a README fetch truncated around L194, with no access to the repo. The transcript was a local file and is not in the repository, so nothing here rests on it alone: each U claim this plan uses is re-checked against repository files as a `U-*` row in `verification/install-claims.json` (confirmed, refuted, stale or unverified), and A §"How to reproduce the judge" describes the part of it that A reused.
 - **A** = `docs/install-review/tiltrank-install-audit.md`. A second audit with a complete fetch (SHA-256 `435b56bb…`) and a source ledger. It ran real CLIs in scratch homes: Pi 1.10.0, Claude Code 2.1.341, gh 2.107.0, skills 1.11.0 and Hermes 1.0.2. It ships candidate files in `docs/install-review/`: `README.md.in`, `install.md`, `package.json.in`, `plugin.json.in`, `marketplace.json.in`, `live-install.md` and `judge.py`.
 
 Where U and A disagree, A wins unless this plan says otherwise. A ran the commands; U read about them.

@@ -301,33 +301,258 @@ class DoctorTests(unittest.TestCase):
             self.assertIsNone(result["loaded_path"])
             self.assertIsNone(result["candidates"][0]["files"]["SKILL.md"]["matches"])
 
+    def scratch_environ(self, **overrides):
+        """The process environment minus every host profile override.
+
+        `main()` reads `os.environ`, so a developer's own CLAUDE_CONFIG_DIR,
+        HERMES_HOME or PI_CODING_AGENT_DIR would otherwise point the CLI at a
+        real profile instead of the scratch home.
+        """
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("CLAUDE_CONFIG_DIR", "HERMES_HOME", "PI_CODING_AGENT_DIR")
+        }
+        env.update({k: str(v) for k, v in overrides.items()})
+        return patch.dict(os.environ, env, clear=True)
+
     def test_cli_exit_and_json(self):
         root = self.home / ".claude"
         self.skill(root / "skills/tiltrank")
-        with (
-            patch.object(sys, "argv", ["doctor", "--host", "claude", "--json"]),
-            patch.object(doctor.pathlib.Path, "home", return_value=self.home),
-            patch.object(doctor.shutil, "which", return_value="host"),
-            patch.object(doctor, "_read_json", return_value=self.manifest),
-            contextlib.redirect_stdout(io.StringIO()) as out,
+        # A hostile inherited override must not leak into the host-present runs.
+        empty = self.home / "inherited-empty"
+        empty.mkdir()
+        with patch.dict(
+            os.environ,
+            {"CLAUDE_CONFIG_DIR": str(empty), "PI_CODING_AGENT_DIR": str(empty)},
         ):
-            self.assertEqual(doctor.main(), 0)
+            with (
+                self.scratch_environ(),
+                patch.object(sys, "argv", ["doctor", "--host", "claude", "--json"]),
+                patch.object(doctor.pathlib.Path, "home", return_value=self.home),
+                patch.object(doctor.shutil, "which", return_value="host"),
+                patch.object(doctor, "_read_json", return_value=self.manifest),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(doctor.main(), 0)
+                self.assertEqual(
+                    json.loads(out.getvalue())["hosts"]["claude"]["status"], "healthy"
+                )
+            with (
+                patch.object(sys, "argv", ["doctor", "--host", "pi", "--json"]),
+                patch.object(doctor.shutil, "which", return_value=None),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(doctor.main(), 2)
+            with (
+                self.scratch_environ(),
+                patch.object(sys, "argv", ["doctor", "--host", "pi", "--json"]),
+                patch.object(doctor.pathlib.Path, "home", return_value=self.home),
+                patch.object(doctor.shutil, "which", return_value="host"),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(doctor.main(), 1)
+                pi = json.loads(out.getvalue())["hosts"]["pi"]
+                self.assertEqual(
+                    pi["profile"], os.path.realpath(self.home / ".pi/agent")
+                )
+
+    # --- skills.external_dirs scope (YAML relative indentation) -------------
+
+    def test_external_dirs_list_closes_at_sibling_of_any_indent(self):
+        for width in (2, 4):
+            pad = " " * width
+            with self.subTest(width=width):
+                text = (
+                    f"skills:\n{pad}external_dirs:\n{pad}{pad}- /srv/a\n"
+                    f"{pad}{pad}- '/srv/b'\n{pad}disabled:\n{pad}{pad}- foo\n"
+                    "other:\n  - /not/a/skill/dir\n"
+                )
+                self.assertEqual(
+                    doctor._parse_external_dirs(text), ["/srv/a", "/srv/b"]
+                )
+        # YAML also allows the items at the key's own indent.
+        text = "skills:\n    external_dirs:\n    - /srv/a\n    disabled:\n    - foo\n"
+        self.assertEqual(doctor._parse_external_dirs(text), ["/srv/a"])
+
+    def test_nested_external_dirs_key_is_not_a_discovery_path(self):
+        text = (
+            "skills:\n  other:\n    external_dirs:\n      - /nested\n"
+            "    inline:\n      external_dirs: [/nested-flow]\n"
+            "  external_dirs:\n    - /direct\n"
+        )
+        self.assertEqual(doctor._parse_external_dirs(text), ["/direct"])
+        root = self.home / ".hermes"
+        self.skill(root / "skills/productivity/tiltrank")
+        (root / "config.yaml").write_text(
+            f"skills:\n  other:\n    external_dirs:\n      - {self.home / 'nope'}\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.codes(self.report("hermes")), set())
+
+    # --- unresolvable `~user` paths ------------------------------------------
+
+    def unknown_user(self):
+        """Make `~no-such-account...` fail the way POSIX expanduser does, everywhere."""
+        original = doctor.pathlib.Path.expanduser
+
+        def expanduser(path):
+            if str(path).startswith("~no-such-account"):
+                raise RuntimeError("Could not determine home directory.")
+            return original(path)
+
+        return patch.object(doctor.pathlib.Path, "expanduser", expanduser)
+
+    def test_unresolvable_home_is_reported_not_raised(self):
+        bad = "~no-such-account/skills"
+        good = self.skill(self.home / "external/tiltrank").parent
+        root = self.home / ".hermes"
+        root.mkdir()
+        (root / "config.yaml").write_text(
+            f"skills:\n  external_dirs:\n    - {bad}\n    - {good}\n", encoding="utf-8"
+        )
+        with self.unknown_user():
+            hermes = self.report("hermes")
+            errors = [i for i in hermes["issues"] if i["code"] == "config_error"]
+            self.assertEqual([i["path"] for i in errors], [bad])
             self.assertEqual(
-                json.loads(out.getvalue())["hosts"]["claude"]["status"], "healthy"
+                [c["path"] for c in hermes["candidates"]], [str(good / "tiltrank")]
             )
-        with (
-            patch.object(sys, "argv", ["doctor", "--host", "pi", "--json"]),
-            patch.object(doctor.shutil, "which", return_value=None),
-            contextlib.redirect_stdout(io.StringIO()),
+            # The legacy profile diagnosis reports it rather than crashing.
+            legacy = doctor.diagnose_profile(self.home, "hermes")
+            self.assertIn("config_error", {i["code"] for i in legacy})
+
+            pi_root = self.home / ".pi/agent"
+            self.skill(pi_root / "skills/tiltrank")
+            (pi_root / "settings.json").write_text(
+                json.dumps({"packages": ["~no-such-account/tiltrank"]}),
+                encoding="utf-8",
+            )
+            pi = self.report("pi")
+            self.assertIn(
+                "~no-such-account/tiltrank", [i["path"] for i in pi["issues"]]
+            )
+            self.assertIn("config_error", self.codes(pi))
+            self.assertIn(
+                "config_error",
+                {i["code"] for i in doctor.diagnose_profile(self.home, "pi")},
+            )
+
+            claude = self.report("claude", {"CLAUDE_CONFIG_DIR": "~no-such-account/c"})
+            self.assertEqual(claude["status"], "broken")
+            self.assertEqual(
+                [(i["code"], i["path"]) for i in claude["issues"]],
+                [("config_error", "~no-such-account/c")],
+            )
+            with (
+                self.scratch_environ(CLAUDE_CONFIG_DIR="~no-such-account/c"),
+                patch.object(sys, "argv", ["doctor", "--json"]),
+                patch.object(doctor.pathlib.Path, "home", return_value=self.home),
+                patch.object(doctor.shutil, "which", return_value="host"),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(doctor.main(), 1)
+                hosts = json.loads(out.getvalue())["hosts"]
+            self.assertEqual(set(hosts), {"claude", "hermes", "pi"})
+
+    # --- old layout and remote pi sources ------------------------------------
+
+    def test_old_layout_matches_path_components_not_a_prefix(self):
+        worktree = self.skill(
+            self.home / ".claude/skills/tiltrank-worktree/skills/tiltrank"
+        )
+        link = self.home / ".pi/agent/skills/tiltrank"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(worktree, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks unavailable")
+        self.assertNotIn("old_link", self.codes(self.report("pi")))
+        old = self.skill(self.home / ".claude/skills/tiltrank")
+        link.unlink()
+        link.symlink_to(old, target_is_directory=True)
+        self.assertIn("old_link", self.codes(self.report("pi")))
+
+    def test_standalone_skill_does_not_resolve_remote_pi_package(self):
+        root = self.home / ".pi/agent"
+        self.skill(root / "skills/tiltrank")
+        (root / "settings.json").write_text(
+            json.dumps({"packages": ["git:github.com/tomkabel/tiltrank"]}),
+            encoding="utf-8",
+        )
+        result = self.report("pi")
+        self.assertIn("source_unresolved", self.codes(result))
+        self.assertEqual(result["status"], "broken")
+        self.assertEqual(
+            [c["path"] for c in result["candidates"]], [str(root / "skills/tiltrank")]
+        )
+        self.assertTrue(
+            all(f["matches"] for f in result["candidates"][0]["files"].values())
+        )
+
+    # --- pi object-form package filters ---------------------------------------
+
+    def pi_package(self, **filters):
+        package = self.home / "pkg"
+        if not package.exists():
+            self.skill(package / "skills/tiltrank")
+            (package / "package.json").write_text(
+                '{"name":"tiltrank"}', encoding="utf-8"
+            )
+            (package / "extensions").mkdir()
+            (package / "extensions/tiltrank.ts").touch()
+        settings = self.home / ".pi/agent/settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"packages": [{"source": str(package), **filters}]}),
+            encoding="utf-8",
+        )
+        report = self.report("pi")
+        skill = str(package / "skills/tiltrank")
+        return report, skill in [c["path"] for c in report["candidates"]]
+
+    def test_pi_object_form_filters_select_resources(self):
+        report, has_skill = self.pi_package()
+        self.assertTrue(has_skill)
+        self.assertEqual(self.codes(report), set())
+        for filters, skill_loads, extension_loads in (
+            ({"skills": []}, False, True),
+            ({"extensions": []}, True, False),
+            ({"skills": [], "extensions": []}, False, False),
+            ({"skills": ["skills/*"]}, True, True),
+            ({"skills": ["tiltrank"]}, True, True),
+            ({"skills": ["other"]}, False, True),
+            ({"skills": ["!skills/tiltrank"]}, False, True),
+            ({"skills": ["!**/tiltrank", "+skills/tiltrank"]}, True, True),
+            (
+                {"extensions": ["extensions/*.ts", "-extensions/tiltrank.ts"]},
+                True,
+                False,
+            ),
+            (
+                {"extensions": ["!extensions/*.ts", "+./extensions/tiltrank.ts"]},
+                True,
+                True,
+            ),
+            ({"extensions": ["extensions/{a,tiltrank}.ts"]}, True, True),
         ):
-            self.assertEqual(doctor.main(), 2)
-        with (
-            patch.object(sys, "argv", ["doctor", "--host", "pi", "--json"]),
-            patch.object(doctor.pathlib.Path, "home", return_value=self.home),
-            patch.object(doctor.shutil, "which", return_value="host"),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(doctor.main(), 1)
+            with self.subTest(filters=filters):
+                report, has_skill = self.pi_package(**filters)
+                codes = self.codes(report)
+                self.assertEqual(has_skill, skill_loads)
+                self.assertEqual("missing_skill" in codes, not skill_loads)
+                self.assertEqual("missing_extension" in codes, not extension_loads)
+        # A remote package whose skill is filtered out is not an unresolved
+        # skill source: nothing would load the skill from it.
+        settings = self.home / ".pi/agent/settings.json"
+        settings.write_text(
+            json.dumps({"packages": [{"source": "npm:tiltrank", "skills": []}]}),
+            encoding="utf-8",
+        )
+        codes = self.codes(self.report("pi"))
+        self.assertNotIn("source_unresolved", codes)
+        self.assertIn("missing_skill", codes)
+        self.assertNotIn("missing_extension", codes)
 
 
 if __name__ == "__main__":
