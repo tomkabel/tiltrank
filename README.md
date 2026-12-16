@@ -4,7 +4,7 @@
 
 The name comes from the stability check: tiltrank tilts the weights a few hundred times and reports whether the top pick still wins.
 
-Works as a skill in **Claude Code**, **Hermes Agent**, and **pi**. Pure Python, no dependencies.
+Works as a skill in **Claude Code**, **Codex**, **Hermes Agent**, and **pi**. The scorer is Python 3.10+ standard library. Pi runs the bundled [extension](extensions/tiltrank.ts); review it first.
 
 <p align="center">
   <!-- docs/demo.png and docs/demo-light.png are 2x rasters of docs/demo.svg
@@ -17,19 +17,16 @@ Works as a skill in **Claude Code**, **Hermes Agent**, and **pi**. Pure Python, 
   </picture>
 </p>
 
-The image is generated from [`docs/demo/payload.json`](docs/demo/payload.json)
-by `docs/demo/render.py`, and `docs/demo/test_demo_contract.py` fails if any
-rubric line in it is not real output.
 
 
 <div align="center">
 
 [![CI](https://img.shields.io/github/actions/workflow/status/tomkabel/tiltrank/test.yml?style=for-the-badge&label=CI)](https://github.com/tomkabel/tiltrank/actions/workflows/test.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue?logo=python&logoColor=white&style=for-the-badge)](https://www.python.org/downloads/)
-[![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen?style=for-the-badge)](#requirements)
+[![Dependencies](https://img.shields.io/badge/scorer%20deps-0-brightgreen?style=for-the-badge)](docs/install.md)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-skill-D97757?style=for-the-badge)](https://docs.claude.com/en/docs/claude-code/skills)
 [![Hermes Agent](https://img.shields.io/badge/Hermes%20Agent-skill-4B3B8F?style=for-the-badge)](https://hermes-agent.nousresearch.com/docs)
-[![pi](https://img.shields.io/badge/pi-extension-2D7D6E?style=for-the-badge)](https://github.com/earendil-works/pi-mono)
+[![pi](https://img.shields.io/badge/pi-skill%20%2B%20extension-2D7D6E?style=for-the-badge)](https://github.com/earendil-works/pi-mono)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-spec--compliant-8A2BE2?style=for-the-badge)](https://agentskills.io/)
 
 </div>
@@ -65,143 +62,55 @@ like *Strong lead*, *Contested*, and *Weak*.
 
 ## Quick start
 
-One command installs the skill for Claude Code, Hermes Agent, and pi.
-The copies are independent of this repo. An edit here does not change an
-installed copy, and a local edit does not update anyone else's install.
+Python 3.10+; Git.
 
-```bash
-npx skills add tomkabel/tiltrank --skill tiltrank -g -a claude-code hermes-agent pi --copy -y
+**Claude Code:**
+
+```sh
+claude plugin marketplace add tomkabel/tiltrank
+claude plugin install tiltrank@tiltrank
+claude plugin list
 ```
 
-The same flags remove it. `-g` and `-a` are required: without them, `skills remove` looks in the current project and leaves the global copies in place.
+Chat: `/tiltrank:tiltrank`
 
-```bash
-npx skills remove tiltrank -g -a claude-code hermes-agent pi -y
+**Codex:**
+
+```sh
+npx skills@1.11.0 add tomkabel/tiltrank --skill tiltrank --agent codex --project --copy
+npx skills@1.11.0 list --agent codex
 ```
 
-Removal is scoped to what the installer wrote: the `tiltrank` copies it made
-in each harness's skills directory. Your own profile entries — other
-`skills.external_dirs` paths, other skills, and pi's `packages[]` list — are
-left unchanged. If you added `skills.external_dirs` or a `packages[]` entry by
-hand, that entry is yours to remove.
+Chat: `$tiltrank` (Node.js >=22.20; [details](docs/install.md#codex)).
 
-Updates use the same global scope: `npx skills update -g`.
+**Pi:**
 
-**What this repo has actually exercised:** the global `npx skills add` and
-`npx skills remove` commands, and a live install/repeat/remove cycle, were
-**not** executed in this environment. That evidence is **UNVERIFIED**. The
-installer checks in `scripts/test_install_contract.py` (`apply_installer_action`,
-profile diagnostics and qualification) are deterministic profile-state contract
-tests: they model what a correct installer must do, not proof that a global
-install ran here. Run the documented commands yourself and read the CLI's
-lockfile before treating them as verified.
-
-That's the install. Then ask your agent to choose between some options:
-
-> Pick a queue for the job runner: Redis streams, RabbitMQ, or Postgres `SKIP LOCKED`. We can't add new infra.
-
-The skill triggers by itself. You can also call it with `/tiltrank`.
-`/panel` is a pi extension command, not a Claude Code or Hermes command.
-Use it only after the pi extension is installed.
-
-The command writes the skills CLI's own lockfile under `~/.agents/`.
-Pin the CLI, or the next release can change the flags:
-
-```bash
-npx skills@1.7.4 add tomkabel/tiltrank --skill tiltrank -g -a claude-code hermes-agent pi --copy -y
+```sh
+pi install git:github.com/tomkabel/tiltrank
+pi list
 ```
 
-1.7.4 was still the npm `latest` tag on 2026-11-01. It has no version flag of its own. Read that lockfile before you call this reproducible. Do not run it if you cannot accept a write to that file. Set `DISABLE_TELEMETRY=1` to skip the CLI's usage report.
+Chat: `/skill:tiltrank`
 
-Claude Code can also install from this repo's own marketplace, which is not
-Anthropic's marketplace. The marketplace file has to be on the default branch
-first. Then run `claude plugin marketplace add tomkabel/tiltrank` and
-`/plugin install tiltrank --marketplace tomkabel/tiltrank`.
+**Hermes:**
 
-### If the command fails
-
-Hermes, only if you did not use the `npx` command above: add `~/.agents/skills`
-to `skills.external_dirs` by editing the list. Do not assign that key with
-`hermes config set`. That replaces every entry, and a path that does not exist
-is skipped with no error, so a typo looks like a successful install that did
-nothing. If you previously registered this clone in that list, remove that
-entry. Hermes loads `~/.hermes/skills/` before `external_dirs`, so a copied
-install is what loads; leaving the clone entry in place does not keep the repo
-as the source.
-
-pi's extension is a separate install, and this repo is not on the pi package
-registry. From a clone, run `pi install ./extensions`. The `pi` key in
-`extensions/package.json` names `tiltrank.ts` as the only extension. A
-settings entry that points at the repo root uses the same manifest when pi
-scans `extensions/`. Before that key existed, the repo root path loaded
-`tiltrank.test.ts` too, and startup failed with "does not export a valid
-factory function". The skills CLI's `pi` agent copies into
-`~/.agents/skills/`, not `~/.pi/agent/skills/`. On 2026-12-01, pi 1.7.0 loaded
-`/panel` and `skill:tiltrank` once each through the three-segment link below
-and either package path.
-
-Maintainer checkout, if you are editing this repo rather than installing a
-release:
-
-```bash
-git clone https://github.com/tomkabel/tiltrank.git
-cd tiltrank
-mkdir -p ~/.agents/skills
-ln -sfn "$PWD/.claude/skills/tiltrank" ~/.agents/skills/tiltrank
-ln -sfn ../../.agents/skills/tiltrank ~/.claude/skills/tiltrank
-ln -sfn ../../../.agents/skills/tiltrank ~/.pi/agent/skills/tiltrank
+```sh
+hermes skills install tomkabel/tiltrank/skills/tiltrank
+hermes skills list --source hub
 ```
 
-The pi link has three `..` segments. A two-segment relative link does not
-resolve. Details: [`docs/porting-hermes-pi.md`](docs/porting-hermes-pi.md).
+Chat: `/tiltrank`
 
-### Requirements
+> Pick a queue for our job runner. We run Postgres. Compare a Postgres table using SKIP LOCKED, a Postgres advisory lock and a new RabbitMQ service. Keep our current infrastructure.
 
-Runtime, needed for the rubric itself:
+Look for RabbitMQ to drop out before scoring. You make the final pick.
 
-- **Python 3.10 or newer, standard library only.** No packages, no
-  virtualenv, no `pip install`. CI rejects any import outside the stdlib
-  (`.github/scripts/stdlib_only.py`), so `rubric.py` runs on a bare 3.10.
-- An agent to show the menu: Claude Code, Hermes Agent, or pi. The script
-  prints JSON on its own, so a harness is needed for the ask step only.
+<details>
+<summary>Other installers, updates and removal</summary>
 
-Optional, convenience only — the skill runs when neither is installed:
+See the [installation guide](docs/install.md) for other routes, migration, updates, removal and current verification status.
 
-| optional piece | what it adds | pinned |
-|---|---|---|
-| `npx skills` CLI (needs Node.js 22.20+) | one command installs the copies for all three harnesses and writes the CLI's own lockfile under `~/.agents/` | `skills@1.7.4`, tested 2026-11-01 |
-| pi extension (`extensions/tiltrank.ts`) | the `tiltrank` ask tool and `/panel` in pi | pi 1.7.0, tested 2026-12-01 |
-
-Pinning is the whole reason those dates are printed: `skills@1.7.4` was npm
-`latest` on 2026-11-01 and has no version flag of its own, so an unpinned
-`npx skills` can change flags under you. Set `DISABLE_TELEMETRY=1` to skip the
-CLI's usage report, and read `~/.agents/` before calling an install
-reproducible.
-
-### If the install is wrong
-
-Hermes loads `~/.hermes/skills/` before `skills.external_dirs`, so a copy left
-behind by an older install shadows the checkout; a configured directory that
-does not exist is skipped with no error; and pi's three-segment relative link
-is the only shape that resolves. Each break has a name:
-
-| issue | what it looks like | fix |
-|---|---|---|
-| stale Hermes copy | a `tiltrank` under `~/.hermes/skills/` whose `SKILL.md` differs from the checkout shadows `skills.external_dirs` | remove or update that copy; it is what loads |
-| duplicate discovery | a `tiltrank` under `~/.hermes/skills/` that matches the checkout **and** an `external_dirs` entry that also contains it | keep one source: remove the local copy |
-| missing directory | an `external_dirs` path that does not exist; nothing is loaded and nothing is reported | create it, or correct the entry by editing the list (not with `hermes config set`) |
-| broken Pi link | `~/.pi/agent/skills/tiltrank` points at a target that is missing | recreate it with `ln -sfn ../../../.agents/skills/tiltrank ~/.pi/agent/skills/tiltrank` |
-| missing extension | pi's `settings.json` `packages[]` is absent or names a path that does not exist, so `/panel` and the ask tool never register | from a clone, `pi install ./extensions` |
-
-`python3 .claude/skills/tiltrank/scripts/test_install_contract.py` carries
-these as a contract, and `docs/install-troubleshooting.md` shows how to run the
-diagnostic against a scratch profile before touching your own. Two facts it
-keeps apart: where the loaded skill *lives* and whether its bytes match this
-checkout (a digest over `SKILL.md` and `scripts/rubric.py`) is one question;
-whether the ask tool is available is another. A harness can load a stale skill
-with a working extension, or the reverse.
-
-When the pi binary is missing, the live check prints `skip` and takes no qualification credit: an absent binary proves nothing about the install, so it is neither a pass nor a failure. `TILTRANK_REQUIRE_PI=1` (what CI sets) turns the miss into a failure instead.
+</details>
 
 ## How it decides
 
@@ -264,7 +173,7 @@ count.
 The agent normally calls this script for you. To run it by hand:
 
 ```bash
-python3 .claude/skills/tiltrank/scripts/rubric.py <<'JSON'
+python3 skills/tiltrank/scripts/rubric.py <<'JSON'
 {"choices": [
   {"label": "Redis",         "evidence": 90, "scores": {"fit_to_constraints": 90, "reversibility": 60, "precedent": 90}},
   {"label": "In-memory LRU", "evidence": 60, "scores": {"fit_to_constraints": 20, "reversibility": 90, "precedent": 20}},
@@ -300,8 +209,12 @@ the rating the lead depends on.
 
 ## Testing
 
+The image is generated from [`docs/demo/payload.json`](docs/demo/payload.json)
+by `docs/demo/render.py`, and `docs/demo/test_demo_contract.py` fails if any
+rubric line in it is not real output.
+
 ```bash
-S=.claude/skills/tiltrank/scripts
+S=skills/tiltrank/scripts
 python3 $S/test_rubric.py          # scoring, gating, validation
 python3 $S/eval/check_trace.py     # agent-behaviour checks on recorded traces
 python3 $S/eval/check_trace.py --live --driver claude --model claude-sonnet-5-5 --repeat 3   # real sessions, costs tokens
@@ -367,7 +280,7 @@ The net result was deleting two of the three original scripts.
 ## Project layout
 
 ```
-.claude/skills/tiltrank/
+skills/tiltrank/
 ├── SKILL.md              the workflow the agent follows (the actual product)
 └── scripts/
     ├── rubric.py         scoring, rule gating, stability, decision log
@@ -389,7 +302,8 @@ Issues and PRs welcome. Two rules:
 1. **New behaviour needs a fixture**, including a broken trace that must fail.
 2. **No dependencies.**
 
-Run both test suites and `claude plugin validate .claude/skills` before opening a
+Run both test suites, `claude plugin validate . --strict`, and
+`claude plugin validate skills --strict` before opening a
 PR. See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and
 [PLAN.md](PLAN.md) for design history.
 

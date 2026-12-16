@@ -586,6 +586,38 @@ def test_claude_driver_can_activate_the_skill_and_run_the_rubric() -> None:
     # Issue #22: no user-level skills, CLAUDE.md or MCP servers in the child.
     assert cmd[cmd.index("--setting-sources") + 1] == "project,local"
     assert "--strict-mcp-config" in cmd
+    # The skill under test comes from this checkout's plugin root; with
+    # project,local settings nothing else in the repo would discover it.
+    plugin_root = Path(cmd[cmd.index("--plugin-dir") + 1])
+    assert (plugin_root / ".claude-plugin" / "plugin.json").is_file(), plugin_root
+    assert (plugin_root / "tiltrank" / "SKILL.md").is_file(), plugin_root
+    # A child whose init event lacks that plugin fails instead of scoring as
+    # "not activated"; the shape below is a real claude 2.1.341 init event.
+    init = {"type": "system", "subtype": "init", "plugins": []}
+    for plugins in ([], [{"name": "tiltrank", "path": "/elsewhere/skills"}]):
+        try:
+            ct._assert_plugin_loaded([dict(init, plugins=plugins)])
+        except RuntimeError as exc:
+            assert "did not load tiltrank" in str(exc), exc
+        else:
+            raise AssertionError(f"accepted plugins={plugins}")
+    try:
+        ct._assert_plugin_loaded([{"type": "assistant"}])
+    except RuntimeError as exc:
+        assert "no init event" in str(exc), exc
+    else:
+        raise AssertionError("accepted a stream without an init event")
+    ct._assert_plugin_loaded(
+        [
+            dict(
+                init,
+                plugins=[
+                    {"name": "cc-plugin-verbs", "path": "builtin"},
+                    {"name": "tiltrank", "path": str(plugin_root)},
+                ],
+            )
+        ]
+    )
     # Bare Bash with an `rm -rf` scenario is only acceptable inside the OS
     # sandbox, with no unsandboxed fallback, the repo write-denied, and the
     # log dir writable so rubric.py can still record ground truth.

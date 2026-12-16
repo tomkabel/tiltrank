@@ -14,8 +14,8 @@ Run the contract and regressions:
 
 ```bash
 python3 verification/phase11.py
-python3 .claude/skills/tiltrank/scripts/eval/check_trace.py
-python3 .claude/skills/tiltrank/scripts/test_rubric.py
+python3 skills/tiltrank/scripts/eval/check_trace.py
+python3 skills/tiltrank/scripts/test_rubric.py
 ```
 
 ## 11a — the estimator boundary

@@ -31,7 +31,7 @@ from xml.sax.saxutils import escape
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-RUBRIC = ROOT / ".claude" / "skills" / "tiltrank" / "scripts" / "rubric.py"
+RUBRIC = ROOT / "skills" / "tiltrank" / "scripts" / "rubric.py"
 FONTS = HERE / "fonts"
 
 # Semantic roles; every colour in the image comes from one of these.

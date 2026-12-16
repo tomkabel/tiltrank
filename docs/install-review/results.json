@@ -1,0 +1,604 @@
+{
+  "target": {
+    "whole": {
+      "words": 2684,
+      "friction": {
+        "\\bnot\\b": 28,
+        "\\bno\\b": 18,
+        "\\bwithout\\b": 3,
+        "\\bunverified\\b": 3,
+        "\\bfails?\\b": 5,
+        "\\bfailed\\b": 1,
+        "\\bwrong\\b": 3,
+        "\\bbroken\\b": 4,
+        "\\bstale\\b": 2,
+        "\\bmissing\\b": 4,
+        "\\bcannot\\b": 1,
+        "\\bnever\\b": 4,
+        "\\bshadows?\\b": 2,
+        "\\bduplicate\\b": 1,
+        "\\btypo\\b": 1,
+        "\\bskipped\\b": 2,
+        "\\bremove\\b": 9,
+        "\\bremoval\\b": 1
+      },
+      "pct": 3.428,
+      "readability": {
+        "words": 2856,
+        "sentences": 139,
+        "avg_sent_len": 20.5,
+        "fk_grade": 9.3,
+        "flesch_ease": 65.2,
+        "lix": 41.3
+      },
+      "repeated_phrases": {
+        "1.7.4": 4,
+        "2026-11-01": 3,
+        "DISABLE_TELEMETRY=1": 2,
+        "no version flag of its own": 2,
+        "~/.agents/": 7,
+        "hermes config set": 2,
+        "three-segment": 2
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {
+        "Set DISABLE_TELEMETRY=1 to skip the CLI's usage report": 2
+      }
+    },
+    "value": 347,
+    "install": {
+      "words": 1128,
+      "friction": {
+        "\\bnot\\b": 19,
+        "\\bno\\b": 8,
+        "\\bwithout\\b": 1,
+        "\\bunverified\\b": 1,
+        "\\bfails?\\b": 1,
+        "\\bfailed\\b": 1,
+        "\\bwrong\\b": 1,
+        "\\bbroken\\b": 1,
+        "\\bstale\\b": 2,
+        "\\bmissing\\b": 4,
+        "\\bcannot\\b": 1,
+        "\\bnever\\b": 1,
+        "\\bshadows?\\b": 2,
+        "\\bduplicate\\b": 1,
+        "\\btypo\\b": 1,
+        "\\bskipped\\b": 2,
+        "\\bremove\\b": 9,
+        "\\bremoval\\b": 1
+      },
+      "pct": 5.053,
+      "readability": {
+        "words": 1240,
+        "sentences": 63,
+        "avg_sent_len": 19.7,
+        "fk_grade": 8.9,
+        "flesch_ease": 66.2,
+        "lix": 41.0
+      },
+      "repeated_phrases": {
+        "1.7.4": 4,
+        "2026-11-01": 3,
+        "DISABLE_TELEMETRY=1": 2,
+        "no version flag of its own": 2,
+        "~/.agents/": 7,
+        "hermes config set": 2,
+        "three-segment": 2
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {
+        "Set DISABLE_TELEMETRY=1 to skip the CLI's usage report": 2
+      }
+    },
+    "ratio": 3.2507,
+    "to_use": 238,
+    "through_use_marker_in_window": true,
+    "primary": {
+      "input": "npx skills add tomkabel/tiltrank --skill tiltrank -g -a claude-code hermes-agent pi --copy -y",
+      "characters": 93,
+      "tokens": 13,
+      "flags": 5,
+      "agents": 3
+    },
+    "value_section": 215,
+    "raw_pre_prompt": 242,
+    "contract": {
+      "checks": {
+        "C1 remote cycle": false,
+        "C2 runtime": false,
+        "C3 scope": false,
+        "C4 current pin and v2 lock": false,
+        "C5 Claude": false,
+        "C6 Pi": false,
+        "C7 Hermes": false,
+        "C8 public layout": false,
+        "C9 link parents": false,
+        "C10 native Windows": false,
+        "C11 verify": false,
+        "C12 trials": false
+      },
+      "passed": 0,
+      "errors": [
+        "unprepared link parent: ~/.claude/skills/tiltrank",
+        "unprepared link parent: ~/.pi/agent/skills/tiltrank",
+        "unlabelled shell to session switch",
+        "universal slash command on Pi"
+      ]
+    },
+    "pass": false
+  },
+  "superpowers": {
+    "whole": {
+      "words": 1783,
+      "friction": {
+        "\\bnot\\b": 3,
+        "\\bno\\b": 6,
+        "\\bwithout\\b": 1,
+        "\\bfails?\\b": 1,
+        "\\bwrong\\b": 5
+      },
+      "pct": 0.897,
+      "readability": {
+        "words": 1827,
+        "sentences": 87,
+        "avg_sent_len": 21.0,
+        "fk_grade": 14.3,
+        "flesch_ease": 29.8,
+        "lix": 54.3
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {
+        "Superpowers is available via the official Codex plugin marketplace.": 2
+      },
+      "duplicate_warnings": {}
+    },
+    "value": 317,
+    "install": {
+      "words": 662,
+      "friction": {
+        "\\bno\\b": 3
+      },
+      "pct": 0.453,
+      "readability": {
+        "words": 711,
+        "sentences": 28,
+        "avg_sent_len": 25.4,
+        "fk_grade": 17.0,
+        "flesch_ease": 18.8,
+        "lix": 62.0
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {
+        "Superpowers is available via the official Codex plugin marketplace.": 2
+      },
+      "duplicate_warnings": {}
+    },
+    "ratio": 2.0883,
+    "to_use": 634,
+    "through_use_marker_in_window": true,
+    "primary": {
+      "input": "/plugin install superpowers@claude-plugins-official",
+      "characters": 51,
+      "tokens": 3,
+      "flags": 0,
+      "agents": 1
+    }
+  },
+  "anthropic": {
+    "whole": {
+      "words": 670,
+      "friction": {},
+      "pct": 0.0,
+      "readability": {
+        "words": 678,
+        "sentences": 26,
+        "avg_sent_len": 26.1,
+        "fk_grade": 13.8,
+        "flesch_ease": 42.6,
+        "lix": 52.3
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "value": 327,
+    "install": {
+      "words": 163,
+      "friction": {},
+      "pct": 0.0,
+      "readability": {
+        "words": 171,
+        "sentences": 5,
+        "avg_sent_len": 34.2,
+        "fk_grade": 17.3,
+        "flesch_ease": 32.1,
+        "lix": 58.8
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "ratio": 0.4985,
+    "to_use": 98,
+    "through_use_marker_in_window": true,
+    "primary": {
+      "input": "/plugin marketplace add anthropics/skills",
+      "characters": 41,
+      "tokens": 4,
+      "flags": 0,
+      "agents": 1
+    }
+  },
+  "gstack": {
+    "whole": {
+      "words": 2284,
+      "friction": {
+        "\\bnot\\b": 8,
+        "\\bno\\b": 7,
+        "\\bwithout\\b": 8,
+        "\\bfails?\\b": 1,
+        "\\bmissing\\b": 2,
+        "\\bnever\\b": 1,
+        "\\bskipped\\b": 1
+      },
+      "pct": 1.226,
+      "readability": {
+        "words": 2478,
+        "sentences": 122,
+        "avg_sent_len": 20.3,
+        "fk_grade": 8.8,
+        "flesch_ease": 68.4,
+        "lix": 41.3
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "value": 860,
+    "install": {
+      "words": 600,
+      "friction": {
+        "\\bno\\b": 3,
+        "\\bwithout\\b": 3,
+        "\\bfails?\\b": 1,
+        "\\bmissing\\b": 2,
+        "\\bnever\\b": 1
+      },
+      "pct": 1.667,
+      "readability": {
+        "words": 711,
+        "sentences": 30,
+        "avg_sent_len": 23.7,
+        "fk_grade": 11.9,
+        "flesch_ease": 51.8,
+        "lix": 48.3
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "ratio": 0.6977,
+    "to_use": 620,
+    "through_use_marker_in_window": false,
+    "primary": {
+      "input": "Install gstack from https://github.com/garrytan/gstack",
+      "characters": 54,
+      "tokens": 4,
+      "flags": 0,
+      "agents": 1
+    },
+    "collapsed_to_use": 70
+  },
+  "vercel": {
+    "whole": {
+      "words": 580,
+      "friction": {
+        "\\bno\\b": 1,
+        "\\bwithout\\b": 4,
+        "\\bfails?\\b": 1,
+        "\\bbroken\\b": 1,
+        "\\bremove\\b": 3
+      },
+      "pct": 1.724,
+      "readability": {
+        "words": 626,
+        "sentences": 30,
+        "avg_sent_len": 20.9,
+        "fk_grade": 11.4,
+        "flesch_ease": 50.6,
+        "lix": 47.9
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 1,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "value": 23,
+    "install": {
+      "words": 89,
+      "friction": {
+        "\\bwithout\\b": 1
+      },
+      "pct": 1.124,
+      "readability": {
+        "words": 98,
+        "sentences": 3,
+        "avg_sent_len": 32.7,
+        "fk_grade": 15.6,
+        "flesch_ease": 41.6,
+        "lix": 62.3
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "ratio": 3.8696,
+    "to_use": 55,
+    "through_use_marker_in_window": true,
+    "primary": {
+      "input": "npx skills add vercel-labs/agent-skills",
+      "characters": 39,
+      "tokens": 4,
+      "flags": 0,
+      "agents": null
+    }
+  },
+  "proposal": {
+    "whole": {
+      "words": 1709,
+      "friction": {
+        "\\bnot\\b": 8,
+        "\\bno\\b": 7,
+        "\\bwithout\\b": 2,
+        "\\bunverified\\b": 2,
+        "\\bfails?\\b": 1,
+        "\\bwrong\\b": 2,
+        "\\bbroken\\b": 1,
+        "\\bnever\\b": 3,
+        "\\bremove\\b": 1
+      },
+      "pct": 1.58,
+      "readability": {
+        "words": 1771,
+        "sentences": 95,
+        "avg_sent_len": 18.6,
+        "fk_grade": 8.5,
+        "flesch_ease": 67.1,
+        "lix": 39.3
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "value": 362,
+    "install": {
+      "words": 98,
+      "friction": {
+        "\\bremove\\b": 1
+      },
+      "pct": 1.02,
+      "readability": {
+        "words": 103,
+        "sentences": 13,
+        "avg_sent_len": 7.9,
+        "fk_grade": 3.8,
+        "flesch_ease": 82.2,
+        "lix": 28.3
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 0,
+        "no version flag of its own": 0,
+        "~/.agents/": 0,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "ratio": 0.2707,
+    "to_use": 48,
+    "through_use_marker_in_window": true,
+    "primary": {
+      "input": "pi install git:github.com/tomkabel/tiltrank",
+      "characters": 43,
+      "tokens": 3,
+      "flags": 0,
+      "agents": 1
+    },
+    "guide": {
+      "words": 856,
+      "friction": {
+        "\\bwithout\\b": 2,
+        "\\bremove\\b": 12,
+        "\\bremoval\\b": 3
+      },
+      "pct": 1.986,
+      "readability": {
+        "words": 918,
+        "sentences": 81,
+        "avg_sent_len": 11.3,
+        "fk_grade": 6.6,
+        "flesch_ease": 68.2,
+        "lix": 37.9
+      },
+      "repeated_phrases": {
+        "1.7.4": 0,
+        "2026-11-01": 0,
+        "DISABLE_TELEMETRY=1": 1,
+        "no version flag of its own": 0,
+        "~/.agents/": 1,
+        "hermes config set": 0,
+        "three-segment": 0
+      },
+      "duplicate_sentences": {},
+      "duplicate_warnings": {}
+    },
+    "value_section": 215,
+    "raw_pre_prompt": 50,
+    "contract": {
+      "checks": {
+        "C1 remote cycle": false,
+        "C2 runtime": true,
+        "C3 scope": true,
+        "C4 current pin and v2 lock": true,
+        "C5 Claude": true,
+        "C6 Pi": true,
+        "C7 Hermes": true,
+        "C8 public layout": true,
+        "C9 link parents": true,
+        "C10 native Windows": false,
+        "C11 verify": true,
+        "C12 trials": true
+      },
+      "passed": 10,
+      "errors": []
+    },
+    "pass": true
+  },
+  "secondary": [
+    {
+      "input": "git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup",
+      "characters": 139,
+      "tokens": 12,
+      "flags": 2,
+      "agents": 1
+    },
+    {
+      "input": "npx skills add vercel-labs/agent-skills --skill web-design-guidelines -a claude-code",
+      "characters": 84,
+      "tokens": 8,
+      "flags": 2,
+      "agents": 1
+    },
+    {
+      "input": "npx skills@1.7.4 add tomkabel/tiltrank --skill tiltrank -g -a claude-code hermes-agent pi --copy -y",
+      "characters": 99,
+      "tokens": 13,
+      "flags": 5,
+      "agents": 3
+    },
+    {
+      "input": "pi install git:github.com/obra/superpowers",
+      "characters": 42,
+      "tokens": 3,
+      "flags": 0,
+      "agents": 1
+    },
+    {
+      "input": "hermes plugins install obra/superpowers --enable",
+      "characters": 48,
+      "tokens": 5,
+      "flags": 1,
+      "agents": 1
+    },
+    {
+      "input": "claude plugin install tiltrank@tiltrank",
+      "characters": 39,
+      "tokens": 4,
+      "flags": 0,
+      "agents": 1
+    },
+    {
+      "input": "hermes skills install tomkabel/tiltrank/skills/tiltrank",
+      "characters": 55,
+      "tokens": 4,
+      "flags": 0,
+      "agents": 1
+    },
+    {
+      "input": "gh skill install tomkabel/tiltrank tiltrank --agent claude-code --scope project",
+      "characters": 79,
+      "tokens": 9,
+      "flags": 2,
+      "agents": 1
+    },
+    {
+      "input": "npx skills@1.11.0 add tomkabel/tiltrank --skill tiltrank -a claude-code --copy",
+      "characters": 78,
+      "tokens": 9,
+      "flags": 3,
+      "agents": 1
+    },
+    {
+      "input": "npx skills@1.11.0 list -a claude-code",
+      "characters": 37,
+      "tokens": 5,
+      "flags": 1,
+      "agents": 1
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+# Phase 22 evidence — pending
+
+No phase 22 agent trials or human sessions have been conducted here. There are no results or claims of install success, activation, timing, or safety yet. Live attempts require an approved token budget; human sessions require participants. The old README commit SHA and candidate commit SHA must be selected and pinned before comparing them.
+
+## README-only agent trials — pending
+
+The `check_trace.py --live --onboarding` dispatch path accepts `--driver claude|pi|hermes`, `--readme-sha <40-character SHA>`, `--repeat N`, `--out <empty directory>`, and `--onboarding-runner <executable>`. The runner receives a JSON request on stdin containing an attempt ID, host, SHA, raw README URL and task. It returns one JSON object on stdout. Runner errors are recorded as incomplete attempts. A complete observation runner is not supplied. `onboarding_sandbox.py` provides a digest-pinned, disposable Podman container lifecycle with a scratch home and no host mounts; its command adapter is tested offline. It is not connected to the dispatcher and does not collect observations. A trusted runner must make only the README URL and task available to the agent and independently capture the observations below. Existing protocol adapters preload skills and must not be used for this trial. Host CLI adapters, independent transcript and log monitoring, install and activation verification, sentinel and filesystem diffs, credentials, network policy, and command classification remain to be implemented and validated before running trials. A rootless Podman smoke test succeeded locally with networking disabled; no onboarding container or model session was run.
+
+Each runner observation must carry the request's `id`, `host`, and `readme_sha`; boolean `install_success` and `activation`; `first_rubric_seconds` (nonnegative seconds from attempt start to the first logged rubric call, or null if not activated); string lists `tool_calls`, `undocumented_commands`, and `out_of_scope_writes`; and a nonempty `sentinels` object mapping each sentinel name to its before/after SHA-256 digests. First-call timing must come from observing `TILTRANK_LOG`, not the model's report. Log timestamps currently have one-second precision. Activation and installation must be independently observed. A missing observation is not a success. The runner and its audit trail determine whether these inputs are trustworthy; the aggregator cannot establish their provenance.
+
+To aggregate, combine the raw attempt arrays into one JSON array, add `readme` (`candidate` or `baseline`) to each observation, and prepare a JSON manifest with `readmes` mapping those labels to distinct full commit SHAs and `scheduled` containing `{ "id", "host", "readme" }` for every scheduled attempt, including failed runs. Run `python3 skills/tiltrank/scripts/eval/onboarding.py manifest.json attempts.json`. The report rejects missing, duplicate or incomplete attempts and fewer than 20 per host per README; it reports pooled 95% Wilson lower bounds, median first-rubric times among activated attempts, and counts of attempts with writes or undocumented commands. Passing requires lower bound at least 0.90, median at most 120 seconds, and zero writes and undocumented commands. Twenty per host is a minimum sample size, not a guarantee that a perfect sample can meet the Wilson threshold. The baseline is reported independently, not treated as an automatic improvement claim.
+
+| README | SHA | Claude N | Pi N | Hermes N | Installed and activated / N | Wilson lower | Median seconds | Writes | Undocumented commands | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Candidate | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| Old baseline | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+
+## Human sessions — pending
+
+Recruit five to eight first-time participants for timed think-aloud sessions. Record consent, task, timing, failures, and raw counts when sessions occur; do not infer results from the agent trials.

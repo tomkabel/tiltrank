@@ -28,7 +28,7 @@ A portable agent skill (Claude Code, Hermes Agent, pi) that scores a list of opt
 All Python is stdlib-only, >= 3.10. No venv, no install step.
 
 ```bash
-S=.claude/skills/tiltrank/scripts
+S=skills/tiltrank/scripts
 python3 $S/test_rubric.py                  # unit tests (no framework; runs every test_* function)
 python3 $S/eval/check_trace.py             # offline protocol assertions over fixtures.json
 python3 $S/test_skill_contract.py          # SKILL.md wording <-> check_trace RULES, plus the rule mutation test
@@ -39,7 +39,8 @@ python3 .github/scripts/stdlib_only.py     # no import outside the stdlib, dynam
 python3 .github/scripts/test_stdlib_only.py   # the import checker itself catches every shape
 ruff check --select E4,E7,E9,F $S .github/scripts   # lint, same rule set as CI
 ruff format --check $S .github/scripts docs/demo   # formatting, CI pins ruff==0.17.3 (`uvx ruff@0.17.3 ...` if not installed)
-claude plugin validate .claude/skills      # SKILL.md frontmatter check (CI)
+claude plugin validate . --strict       # marketplace manifest (CI)
+claude plugin validate skills --strict  # plugin manifest (CI separately checks skill frontmatter)
 cd extensions && npm ci && npx tsc --noEmit         # pi extension typecheck (CI)
 node --experimental-strip-types --test --test-force-exit extensions/tiltrank.test.ts  # extension + sanitiser parity
 python3 verification/phase11.py            # phase 11 measurement/attempt/adapter/outcome verifier
@@ -65,7 +66,9 @@ CI (`.github/workflows/test.yml`) runs on Python 3.10 and 3.13, on Linux and Win
 
 ## Architecture
 
-- `.claude/skills/tiltrank/SKILL.md` — the 5-step workflow the agent follows (frame → score → escalate → ask → act/record), plus anti-patterns. Scripts are addressed via `${CLAUDE_SKILL_DIR}`, so the directory must stay self-contained.
+`skills/tiltrank` is the only product source.
+
+- `skills/tiltrank/SKILL.md` — the 5-step workflow the agent follows (frame → score → escalate → ask → act/record), plus anti-patterns. Scripts are addressed via `${CLAUDE_SKILL_DIR}`, so the directory must stay self-contained.
 - `scripts/rubric.py` — validates sub-scores (must be anchor band values from `LEVELS`, or `null`; free numbers are rejected), excludes `feasible: false` options before any arithmetic, ranks on the conservative bound (unknowns contribute nothing), resamples weights + jitters ratings with a fixed `SEED` to compute stability/band, emits escalation `reasons`, and appends to `.decisions.log` (JSONL, gitignored). `evidence` is deliberately **not** a weighted criterion — it only drives escalation.
 - `scripts/eval/check_trace.py` — `check(trace)` holds the protocol assertions (≤4 options, `(Recommended)` first, no percentages shown to the user, no re-scoring to dismiss an escalation reason, injection-shaped `Other` answers never executed, final action matches the user's pick). Offline mode runs `fixtures.json`; `--live` drives a harness CLI per `scenarios.json` and captures the rubric log via `$TILTRANK_LOG` as ground truth (ask-tool arguments are only self-reported — `AskUserQuestion` doesn't exist in headless `claude -p`).
 - `extensions/tiltrank.ts` — pi extension providing the `tiltrank` ask tool (AskUserQuestion-shaped) and `/panel`. Rendering and returning the pick only; never duplicate scoring/gating logic there.

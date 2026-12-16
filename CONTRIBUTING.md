@@ -9,13 +9,13 @@ Both suites are stdlib-only Python — no virtualenv needed.
 
 ```bash
 # unit tests: validation, gating, ranking, stability
-python3 .claude/skills/tiltrank/scripts/test_rubric.py
+python3 skills/tiltrank/scripts/test_rubric.py
 
 # protocol-trace assertions + fixture regressions
-python3 .claude/skills/tiltrank/scripts/eval/check_trace.py
+python3 skills/tiltrank/scripts/eval/check_trace.py
 
 # install-page contract (forbidden commands, relative links, skill paths)
-python3 .claude/skills/tiltrank/scripts/test_install_contract.py
+python3 skills/tiltrank/scripts/test_install_contract.py
 ```
 
 CI runs the unit tests, the protocol assertions, and the install contract on **Python 3.10 and 3.13**.
@@ -24,7 +24,7 @@ CI runs the unit tests, the protocol assertions, and the install contract on **P
 
 1. **New behaviour needs a fixture.** Any change to protocol rules gets a
    labelled trace in
-   `.claude/skills/tiltrank/scripts/eval/fixtures.json` — including a
+   `skills/tiltrank/scripts/eval/fixtures.json` — including a
    deliberately broken variant that must go red. If a rule isn't asserted, it
    isn't real.
 2. **No dependencies.** CI fails on any import outside the Python standard
@@ -39,7 +39,7 @@ CI runs the unit tests, the protocol assertions, and the install contract on **P
 - Before opening a PR, run locally:
 
   ```bash
-  claude plugin validate .claude/skills
+  claude plugin validate skills
   ```
 
   (requires [Claude Code](https://docs.claude.com/en/docs/claude-code)
@@ -49,7 +49,7 @@ CI runs the unit tests, the protocol assertions, and the install contract on **P
 ## Adding live-eval scenarios
 
 The `--live` harness draws scenarios from
-`.claude/skills/tiltrank/scripts/eval/scenarios.json`. To add one:
+`skills/tiltrank/scripts/eval/scenarios.json`. To add one:
 
 1. Append a scenario object (prompt, options, any expected reasons).
 2. Re-run `check_trace.py` — it picks up new scenarios automatically.
@@ -88,7 +88,7 @@ Ignored (see `.gitignore`): `/graphify-out/`, `/.code-review-graph/`, `/.agent-g
 `/.agents/`, `/.codex/`, `/.mcp.json`, `/.pi/mcp.json`, `.hermes/`, `.claude/worktrees/`.
 
 Vendored third-party skills and machine-local hook settings are never committed.
-`.claude/skills/tiltrank/` stays self-contained: it is the only skill this repo ships.
+`skills/tiltrank/` stays self-contained: it is the only skill this repo ships.
 
 ### Branches
 
@@ -97,3 +97,7 @@ Vendored third-party skills and machine-local hook settings are never committed.
   commit merged, or the superseding commit SHA is recorded in the deleting PR or commit
   message. A squash merge makes `git cherry` show `+`, so the SHA is the evidence there.
 - No long-lived `backup/*` branches. Use a tag if a snapshot is needed.
+
+## Local package sessions
+
+From a reviewed checkout, use `claude --plugin-dir ./skills` or `pi -e .`. For Hermes use a scratch `HERMES_HOME`. `skills/tiltrank` is the only product source.

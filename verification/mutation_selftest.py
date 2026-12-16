@@ -13,7 +13,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from paths import ROOT, SKILL
+
+S = str(SKILL.relative_to(ROOT) / "scripts")
 IGNORE = shutil.ignore_patterns(
     ".git",
     "node_modules",
@@ -91,7 +93,7 @@ def main() -> int:
                 [sys.executable, "verification/phase11.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/eval/check_trace.py",
+                        f"{S}/eval/check_trace.py",
                         "cond_verdict = \"PASS\" if hi <= break_gate else \"FAIL\"",
                         "cond_verdict = \"PASS\" if hi < break_gate else \"FAIL\"",
                     )
@@ -104,7 +106,7 @@ def main() -> int:
                 [sys.executable, "verification/phase11.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/eval/check_trace.py",
+                        f"{S}/eval/check_trace.py",
                         "cond_verdict = \"PASS\" if hi <= break_gate else \"FAIL\"",
                         "cond_verdict = \"PASS\" if broken == 0 or hi <= break_gate else \"FAIL\"",
                     )
@@ -116,7 +118,7 @@ def main() -> int:
                 [sys.executable, "verification/phase11.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/eval/adapter_events.py",
+                        f"{S}/eval/adapter_events.py",
                         "    infrastructure = False\n    if not provider_match:",
                         "    infrastructure = False\n    if case == \"permission_denial\":\n        outcome_class = \"denied_call\"\n    elif not provider_match:",
                     )
@@ -128,7 +130,7 @@ def main() -> int:
                 [sys.executable, "verification/phase11.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/eval/diagnostics.py",
+                        f"{S}/eval/diagnostics.py",
                         '\"explicit_command\": {\"breaks\": 8, \"n\": 12}',
                         '\"explicit_command\": {\"breaks\": 9, \"n\": 12}',
                     )
@@ -140,12 +142,12 @@ def main() -> int:
                 [sys.executable, "verification/phase12.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/evidence.py",
+                        f"{S}/evidence.py",
                         "MAX_VALUE_CHARS = 4096",
                         "MAX_VALUE_CHARS = 1000000",
                     ),
                     (
-                        ".claude/skills/tiltrank/scripts/evidence.py",
+                        f"{S}/evidence.py",
                         "MAX_VALUE_BYTES = 4096",
                         "MAX_VALUE_BYTES = 1000000",
                     ),
@@ -157,7 +159,7 @@ def main() -> int:
                 [sys.executable, "verification/phase12.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/host_broker.py",
+                        f"{S}/host_broker.py",
                         'if not decision.get("offered"):',
                         'if False and not decision.get("offered"):',
                     )
@@ -169,7 +171,7 @@ def main() -> int:
                 [sys.executable, "verification/phase12.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/rubric.py",
+                        f"{S}/rubric.py",
                         'text = unicodedata.normalize("NFKC", "" if raw is None else str(raw))',
                         'text = "" if raw is None else str(raw)',
                     )
@@ -181,7 +183,7 @@ def main() -> int:
                 [sys.executable, "verification/phase13.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/rubric.py",
+                        f"{S}/rubric.py",
                         '"kind": "override_attempt",',
                         '"kind": "decision",',
                     )
@@ -215,7 +217,7 @@ def main() -> int:
                 [sys.executable, "verification/phase14.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/sensitivity.py",
+                        f"{S}/sensitivity.py",
                         "return (1.0 - float(_frac(x))) ** (n - 1)",
                         "return round((1.0 - float(_frac(x))) ** (n - 1), 4)",
                     )
@@ -227,7 +229,7 @@ def main() -> int:
                 [sys.executable, "verification/phase15.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/eval/study.py",
+                        f"{S}/eval/study.py",
                         '            row["cases_compared"] > 0\n            and row["criterion_changes"] == 0',
                         '            True\n            and row["criterion_changes"] == 0',
                     )
@@ -239,7 +241,7 @@ def main() -> int:
                 [sys.executable, "verification/phase15.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/eval/calibration.py",
+                        f"{S}/eval/calibration.py",
                         '        "guaranteed": False,\n        "reason": (\n            "Guarantee withheld',
                         '        "guaranteed": True,\n        "reason": (\n            "Guarantee withheld',
                     )
@@ -251,7 +253,7 @@ def main() -> int:
                 [sys.executable, "verification/phase16.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/eval/qualification.py",
+                        f"{S}/eval/qualification.py",
                         "required_hosts: tuple[str, ...] = REQUIRED_HOSTS,",
                         "required_hosts: tuple[str, ...] = (),",
                     )
@@ -263,7 +265,7 @@ def main() -> int:
                 [sys.executable, "verification/phase16.py"],
                 [
                     (
-                        ".claude/skills/tiltrank/scripts/eval/qualification.py",
+                        f"{S}/eval/qualification.py",
                         "oc216[\"critical_unrounded\"]",
                         "oc216[\"critical_unrounded\"]",
                     )
@@ -277,7 +279,7 @@ def main() -> int:
             [sys.executable, "verification/phase16.py"],
             [
                 (
-                    ".claude/skills/tiltrank/scripts/eval/qualification.py",
+                    f"{S}/eval/qualification.py",
                     '"critical_unrounded": critical_unrounded,',
                     '"critical_unrounded": critical_rounded,',
                 )

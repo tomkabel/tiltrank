@@ -1,0 +1,85 @@
+{
+  "superpowers": [
+    "https://raw.githubusercontent.com/obra/superpowers/522986dabe61efd8bee711a6ffe30df679cf6195/README.md",
+    14886,
+    "94f302213aebc9689d58231057eaa80fdedfc4f2e348981378967a77d97d455a"
+  ],
+  "anthropic": [
+    "https://raw.githubusercontent.com/anthropics/skills/c82f95bc9d46711013adb11f692bcd915f559ce0/README.md",
+    5547,
+    "1fca448ca17ccf901bd068c661209b15300bc5be3f039ba1a616c3a13a374ccb"
+  ],
+  "gstack": [
+    "https://raw.githubusercontent.com/garrytan/gstack/ca80a6f88297cb3229abe1539ed93cfcfe0d139f/README.md",
+    19204,
+    "d776e3b10ff385f4dcefcc3217acf2526505f0c1e77cdec5440a8ebb72fd60ff"
+  ],
+  "vercel": [
+    "https://raw.githubusercontent.com/vercel-labs/skills/589a5553fa12fdb489a2b551c3a289f4db7ad4c4/README.md",
+    6311,
+    "a244ad70a2449e40ee13701b883a207a6416865849fa3c1441a1f352f77eead5"
+  ],
+  "commands": [
+    "https://raw.githubusercontent.com/vercel-labs/skills/589a5553fa12fdb489a2b551c3a289f4db7ad4c4/docs/commands.md",
+    19944,
+    "64fe84de66e641256849117ed773e1f5e8656011bbb916c9aecffa8c859b6ba5"
+  ],
+  "pi": [
+    "https://raw.githubusercontent.com/earendil-works/pi/224bba619a443144a5ec6298738fb0c16937839a/packages/coding-agent/docs/packages.md",
+    8171,
+    "f03ce96224985c1b0daac643cb6edc97a58701c492243c8eda16a7d1633e9dac"
+  ],
+  "piskill": [
+    "https://raw.githubusercontent.com/earendil-works/pi/224bba619a443144a5ec6298738fb0c16937839a/packages/coding-agent/docs/skills.md",
+    4820,
+    "33ec6c9d030d08e738d94a5273bf0f2f0bee3f6d7cfb776b356a14c0dd04d89f"
+  ],
+  "hermes": [
+    "https://raw.githubusercontent.com/NousResearch/hermes-agent/9f1c556a16842ccbf0f4d7e383907e1a187ce264/apps/docs/content/en/user-guide/features/skills.md",
+    60528,
+    "aa9bd89966b209da323c5c11cfa545dc99e39f4e58a130a59ff35207c7bd89b3"
+  ],
+  "hp": [
+    "https://raw.githubusercontent.com/NousResearch/hermes-agent/9f1c556a16842ccbf0f4d7e383907e1a187ce264/apps/docs/content/en/user-guide/features/plugins.md",
+    101765,
+    "92b8aed579c102ede3c74453d2bff6d250af14177498de861bf076310a827e2b"
+  ],
+  "target": [
+    "https://raw.githubusercontent.com/tomkabel/tiltrank/73b6ec67bb7e5a1f60109c4d9bb2cfa1a888f29a/README.md",
+    20327,
+    "435b56bb674990e11360ee47ded028a83212d76ff4623fe58f7129c71bc99268"
+  ],
+  "npm": {
+    "url": "https://registry.npmjs.org/skills/latest",
+    "checked": "2026-12-15",
+    "version": "1.11.0",
+    "node": ">=22.20.0",
+    "integrity": "sha512-vR7f/MGsM35UERuDF+puDh/7I4YtJEouYMnw1VplAeyvPLu9+sec4Cph6xsZbP0kUpQUEzczb1J5k1SUMFrfrw==",
+    "published": "2026-12-14T05:33:37.486Z"
+  },
+  "manifest": [
+    "https://raw.githubusercontent.com/tomkabel/tiltrank/73b6ec67bb7e5a1f60109c4d9bb2cfa1a888f29a/.claude-plugin/marketplace.json",
+    612,
+    "824cf7720e4547d0876ccd1bda2188dd878aaa84f36b3ca888bc7baf235166ed"
+  ],
+  "ext": [
+    "https://raw.githubusercontent.com/tomkabel/tiltrank/73b6ec67bb7e5a1f60109c4d9bb2cfa1a888f29a/extensions/package.json",
+    410,
+    "cc09dc9a89832fcf85ec297c2603355252fc36fa717d5a9797d9d5b9fe51166d"
+  ],
+  "skill": [
+    "https://raw.githubusercontent.com/tomkabel/tiltrank/73b6ec67bb7e5a1f60109c4d9bb2cfa1a888f29a/.claude/skills/tiltrank/SKILL.md",
+    36169,
+    "e3fc9b4080618a7b072876cd44a778218054f84ba1778d854dbd3b84f9a2a997"
+  ],
+  "test": [
+    "https://raw.githubusercontent.com/tomkabel/tiltrank/73b6ec67bb7e5a1f60109c4d9bb2cfa1a888f29a/.claude/skills/tiltrank/scripts/test_install_contract.py",
+    72827,
+    "a953bc62695010b7a7610d90f43a48a5a841e1a7ddef5dfc87eb5dbd1fa5e749"
+  ],
+  "ci": [
+    "https://raw.githubusercontent.com/tomkabel/tiltrank/73b6ec67bb7e5a1f60109c4d9bb2cfa1a888f29a/.github/workflows/test.yml",
+    8792,
+    "b708b1798f2a71f3853e0eb6cd40846e52d07c3dca5e9cb760585b1d48e77a63"
+  ]
+}

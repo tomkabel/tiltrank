@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import sys
 from fractions import Fraction as F
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-S = ROOT / ".claude/skills/tiltrank/scripts"
+from paths import SKILL
+
+S = SKILL / "scripts"
 sys.path[:0] = [str(S), str(S / "eval")]
 FAILURES: list[str] = []
 

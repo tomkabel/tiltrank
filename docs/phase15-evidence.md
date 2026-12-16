@@ -46,6 +46,6 @@ or live model call was made for this phase.
 
 ```sh
 python3 verification/phase15.py
-python3 .claude/skills/tiltrank/scripts/eval/calibration.py --selftest
-python3 .claude/skills/tiltrank/scripts/eval/study.py --selftest
+python3 skills/tiltrank/scripts/eval/calibration.py --selftest
+python3 skills/tiltrank/scripts/eval/study.py --selftest
 ```

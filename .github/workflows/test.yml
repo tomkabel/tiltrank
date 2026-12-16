@@ -32,16 +32,16 @@ jobs:
       - name: ruff lint (rule set pinned here and in CLAUDE.md)
         run: |
           pip install ruff==0.17.3
-          ruff check --select E4,E7,E9,F .claude/skills/tiltrank/scripts/ .github/scripts/ docs/demo/
+          ruff check --select E4,E7,E9,F skills/tiltrank/scripts/ .github/scripts/ docs/demo/
 
       - name: ruff format check (same pinned ruff, same paths)
-        run: ruff format --check .claude/skills/tiltrank/scripts/ .github/scripts/ docs/demo/
+        run: ruff format --check skills/tiltrank/scripts/ .github/scripts/ docs/demo/
 
       - name: unit tests (validation, gating, ranking)
-        run: python3 .claude/skills/tiltrank/scripts/test_rubric.py
+        run: python3 skills/tiltrank/scripts/test_rubric.py
 
       - name: protocol assertions (offline fixtures)
-        run: python3 .claude/skills/tiltrank/scripts/eval/check_trace.py
+        run: python3 skills/tiltrank/scripts/eval/check_trace.py
 
       - name: phase 11 measurement verifier
         run: python3 verification/phase11.py
@@ -56,18 +56,42 @@ jobs:
       - name: phase 16 qualification/release verifier
         run: python3 verification/phase16.py
 
-      - name: install contract
-        run: python3 .claude/skills/tiltrank/scripts/test_install_contract.py
+      - name: onboarding offline and mutation checks
+        run: |
+          python3 skills/tiltrank/scripts/eval/test_onboarding.py
+          python3 skills/tiltrank/scripts/eval/test_onboarding_sandbox.py
+          python3 skills/tiltrank/scripts/eval/mutate_onboarding.py
+
+      - name: doctor and install contract
+        run: |
+          python3 skills/tiltrank/scripts/test_doctor.py
+          python3 skills/tiltrank/scripts/test_install_contract.py
+
+      - name: install documentation static checks
+        run: |
+          python3 .github/scripts/test_install_docs_gate.py
+          python3 .github/scripts/install_docs_gate.py shell
+
+      - name: Codex install documentation verifier
+        run: python3 .github/scripts/test_codex_install_docs.py
+
+      - name: install judge and mutation tests
+        run: |
+          python3 .github/scripts/test_install_judge.py
+          python3 .github/scripts/install_judge.py --snapshot
+          python3 .github/scripts/install_judge.py
 
       - name: skill contract (SKILL.md wording vs checker rules)
-        run: python3 .claude/skills/tiltrank/scripts/test_skill_contract.py
+        run: python3 skills/tiltrank/scripts/test_skill_contract.py
       - name: demo contract (README hero lines are real rubric output)
         run: python3 docs/demo/test_demo_contract.py
 
       - name: no stray imports outside the stdlib
         run: |
           python3 .github/scripts/test_stdlib_only.py
-          python3 .github/scripts/stdlib_only.py .claude
+          python3 .github/scripts/stdlib_only.py skills
+          python3 .github/scripts/test_package_contract.py
+          python3 .github/scripts/test_workflow_contract.py
 
   # Experimental, and deliberately not a dependency of the required `test`
   # check. continue-on-error on a matrix cell makes that job report success,
@@ -85,9 +109,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: unit tests (validation, gating, ranking)
-        run: python3 .claude/skills/tiltrank/scripts/test_rubric.py
+        run: python3 skills/tiltrank/scripts/test_rubric.py
       - name: protocol assertions (offline fixtures)
-        run: python3 .claude/skills/tiltrank/scripts/eval/check_trace.py
+        run: python3 skills/tiltrank/scripts/eval/check_trace.py
 
   # Required: SKILL.md claims windows in `platforms`. No continue-on-error, so a
   # red cell fails the aggregate `test` check. `python`, not `python3`: that is
@@ -106,9 +130,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: unit tests (validation, gating, ranking)
-        run: python .claude/skills/tiltrank/scripts/test_rubric.py
+        run: python skills/tiltrank/scripts/test_rubric.py
       - name: protocol assertions (offline fixtures)
-        run: python .claude/skills/tiltrank/scripts/eval/check_trace.py
+        run: python skills/tiltrank/scripts/eval/check_trace.py
       - name: phase 11 measurement verifier
         run: python verification/phase11.py
       - name: phase 12 host/evidence/isolated verifier
@@ -121,16 +145,34 @@ jobs:
         run: python verification/phase15.py
       - name: phase 16 qualification/release verifier
         run: python verification/phase16.py
+      - name: doctor tests
+        run: python skills/tiltrank/scripts/test_doctor.py
       - name: install contract
-        run: python .claude/skills/tiltrank/scripts/test_install_contract.py
+        run: python skills/tiltrank/scripts/test_install_contract.py
+      - name: install documentation gate tests
+        run: python .github/scripts/test_install_docs_gate.py
+      - name: parse PowerShell documentation examples
+        run: python .github/scripts/install_docs_gate.py powershell
+      - name: Codex install documentation verifier
+        run: python .github/scripts/test_codex_install_docs.py
+      - name: install judge mutation tests
+        run: python .github/scripts/test_install_judge.py
+      - name: install judge snapshot
+        run: python .github/scripts/install_judge.py --snapshot
+      - name: install judge
+        run: python .github/scripts/install_judge.py
       - name: skill contract (SKILL.md wording vs checker rules)
-        run: python .claude/skills/tiltrank/scripts/test_skill_contract.py
+        run: python skills/tiltrank/scripts/test_skill_contract.py
       - name: demo contract (README hero lines are real rubric output)
         run: python docs/demo/test_demo_contract.py
       - name: import checker self-test
         run: python .github/scripts/test_stdlib_only.py
       - name: no stray imports outside the stdlib
-        run: python .github/scripts/stdlib_only.py .claude
+        run: python .github/scripts/stdlib_only.py skills
+      - name: package contract
+        run: python .github/scripts/test_package_contract.py
+      - name: workflow contract (one command per Windows step)
+        run: python .github/scripts/test_workflow_contract.py
 
   validate-skill:
     runs-on: ubuntu-latest
@@ -143,7 +185,14 @@ jobs:
       - name: install claude code
         run: npm install -g @anthropic-ai/claude-code@2.1.316
       - name: validate skill frontmatter
-        run: claude plugin validate .claude/skills
+        run: |
+          validation_dir=$(mktemp -d)
+          mkdir "$validation_dir/skills"
+          cp -R skills/tiltrank "$validation_dir/skills/tiltrank"
+          claude plugin validate "$validation_dir/skills" --strict
+
+      - name: validate plugin manifest
+        run: claude plugin validate skills --strict
 
       - name: validate marketplace manifest
         run: claude plugin validate . --strict
@@ -169,7 +218,7 @@ jobs:
       - name: live pi install contract (pi 1.7.0)
         run: |
           npm install -g @earendil-works/pi-coding-agent@1.7.0
-          TILTRANK_REQUIRE_PI=1 python3 .claude/skills/tiltrank/scripts/test_install_contract.py
+          TILTRANK_REQUIRE_PI=1 python3 skills/tiltrank/scripts/test_install_contract.py
 
   # Required status check named 'test': matrix jobs report as
   # 'tests (python)', which never satisfies the protected-context name, so

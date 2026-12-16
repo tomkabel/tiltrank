@@ -1,0 +1,12 @@
+{
+  "name": "tiltrank",
+  "description": "Self-hosted marketplace for the tiltrank skill.",
+  "owner": { "name": "Tom Kristian Abel", "url": "https://github.com/tomkabel" },
+  "plugins": [
+    {
+      "name": "tiltrank",
+      "source": "./",
+      "description": "Rank feasible options and ask for the final choice in Claude Code."
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 # Porting tiltrank to Hermes and pi
 
+This document records porting history. For current installation routes and pending verification, see the [install guide](install.md). The current package source is `skills/tiltrank`; the paths in the historical notes below describe earlier layouts.
+
 Analysis of what `tiltrank` (repo: `tiltrank`, formerly
 `claude-select`) depends on, and how to build the equivalent for Hermes Agent
 (Nous Research) and pi (earendil-works/pi-mono coding agent, v1.7.0 — the
@@ -82,11 +84,17 @@ hermes-agent repo.
    ---
    name: tiltrank
    description: Choose between options with a scored, ask-first rubric. Use when the user hands you several candidate options and wants a reasoned, defensible pick — a transparent multi-criteria ranking, an overridable default, and an escalation path for close or high-stakes calls.
-   allowed-tools: Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/rubric.py:*)
-   version: 0.4.0
+   allowed-tools: Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/rubric.py" *)
+   version: 0.5.0
    author: Tom Kristian Abel (tkabel), Hermes Agent
    license: MPL-2.0
    platforms: [linux, macos, windows]
+   when_to_use: |
+     - User hands you several options and wants a reasoned, defensible pick
+     - User says "choose", "pick", "decide between", "which option", "help me choose"
+     - User wants tradeoffs made visible before committing to a direction
+     - Do NOT use for single-option decisions or trivial reversible choices
+   compatibility: Requires Python >= 3.10. No packages. Works with Claude Code, Hermes Agent, or pi. The menu is the harness ask tool. `/panel` exists only as a pi extension command.
    metadata:
      origin: custom
      hermes:
@@ -335,7 +343,7 @@ If this section and the README disagree, the README is wrong and the contract te
 **Deployment layout** — one canonical repo. The primary install is the README's `npx skills add` command. This section is the fallback and the scanner note, not a second quickstart.
 
 ```
-tiltrank/.claude/skills/tiltrank                         (source of truth)
+tiltrank/skills/tiltrank                                (source of truth)
 ~/.agents/skills/tiltrank -> that directory               (maintainer checkout)
 ~/.claude/skills/tiltrank -> ../../.agents/skills/tiltrank
 ~/.pi/agent/skills/tiltrank -> ../../../.agents/skills/tiltrank
