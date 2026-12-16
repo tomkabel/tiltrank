@@ -2384,8 +2384,14 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
 
 
 def t_12b_append_uses_open_descriptor() -> None:
+    import os
+
     from host_broker import AuthorityStore
 
+    # Windows does not allow this path-replacement race while os.open's handle
+    # is live; the no-follow fallback is exercised separately there.
+    if os.name == "nt":
+        return
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         store = AuthorityStore(root / "store" / "receipts.log", secret=b"secret")
