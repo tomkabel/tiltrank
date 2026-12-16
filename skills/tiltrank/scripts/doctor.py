@@ -945,8 +945,13 @@ def _is_old_layout(path: pathlib.Path) -> bool:
     `.claude/skills/tiltrank-worktree/skills/tiltrank` (already the new layout)
     is not mistaken for it.
     """
-    moved = path.is_symlink() or _real(path) != pathlib.Path(os.path.abspath(path))
-    return moved and _real(path).parts[-3:] == (".claude", "skills", "tiltrank")
+    real = _real(path)
+    # Only the entry itself may redirect (a symlink, or a Windows junction that
+    # realpath follows). Comparing against abspath also fired when an ancestor
+    # resolved elsewhere (Windows 8.3 TEMP, macOS /var -> /private/var), which
+    # flagged a plain copy at ~/.claude/skills/tiltrank as an old link.
+    moved = path.is_symlink() or real != _real(path.parent) / path.name
+    return moved and real.parts[-3:] == (".claude", "skills", "tiltrank")
 
 
 def _pi_extension_rel(path: pathlib.Path | None) -> str:

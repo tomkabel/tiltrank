@@ -473,6 +473,24 @@ class DoctorTests(unittest.TestCase):
         link.symlink_to(old, target_is_directory=True)
         self.assertIn("old_link", self.codes(self.report("pi")))
 
+    def test_copy_under_a_redirected_home_is_not_an_old_link(self):
+        """A home reached through a link (Windows 8.3 TEMP, macOS /var) makes
+        realpath differ from abspath for every entry; only the entry itself
+        redirecting counts as a link."""
+        real_home = self.home / "real"
+        real_home.mkdir()
+        try:
+            (self.home / "alias").symlink_to(real_home, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks unavailable")
+        self.home = self.home / "alias"
+        self.skill(self.home / ".claude/skills/tiltrank")
+        self.assertNotIn("old_link", self.codes(self.report("claude")))
+        link = self.home / ".pi/agent/skills/tiltrank"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.home / ".claude/skills/tiltrank", target_is_directory=True)
+        self.assertIn("old_link", self.codes(self.report("pi")))
+
     def test_standalone_skill_does_not_resolve_remote_pi_package(self):
         root = self.home / ".pi/agent"
         self.skill(root / "skills/tiltrank")
