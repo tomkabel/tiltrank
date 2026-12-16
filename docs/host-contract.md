@@ -202,13 +202,13 @@ Directories that already existed and were never unconfirmed are left alone.
 Directory sync is skipped on Windows, which cannot open a directory for
 `fsync`, and on filesystems that report it unsupported.
 
-`repair_head()` publishes a head only after `fsync`ing the log through a fresh
-descriptor (and syncing its directory), whether or not the newline needed
-restoring, because the row may have been written by a process that never got
-to sync it. A failure to *open* the log there is retryable: nothing was written
-and no sync was attempted, so the row is not recorded as unsynced and a later
-repair starts again from the open. A failed write, flush or `fsync` is
-permanent for the process (below).
+`repair_head()` publishes a head only after `fsync`ing the log through the
+descriptor it read, and syncing its directory, whether or not the newline
+needed restoring, because the row may have been written by a process that
+never got to sync it. A failure to *open* the log there is retryable: nothing
+was written and no sync was attempted, so the row is not recorded as unsynced
+and a later repair starts again from the open. A failed write, flush or `fsync`
+is permanent for the process (below).
 
 A head is absent only when reading it raises `FileNotFoundError`. Any other
 read error (EIO, EACCES, a non-directory path component) or invalid UTF-8 makes
@@ -222,11 +222,23 @@ written, the files `fsync`ed and the directory synced after a create or rename
 are the same entries under any directory alias. The log and head names
 themselves must not be symlinks: a rename over a symlinked head replaces the
 link, not its target, and a sync of the store directory does not cover the
-target's entry. A store whose log or head is a symlink is never verified,
-`append()` refuses it (`committed=False`), `repair_head()` declines it, and no
-head is ever renamed over one. The check is made with `lstat` before either
-file is opened, and anything that is not a regular file is unreadable, so a
-log or head that links to a FIFO (or is one) never blocks a read.
+target's entry. Reads, appends, repairs and temporary-head writes use the same
+opened descriptor for file-type validation and I/O. Descriptors use
+`O_NOFOLLOW` and `O_NONBLOCK` where available, then validate with `fstat`; a
+new log is created exclusively. On systems without `O_NOFOLLOW`, the store
+checks the path before and after opening and compares its identity with the
+descriptor. On systems without `O_NONBLOCK`, opening a special file may block
+before it can be rejected, and without `O_NOFOLLOW` the fallback cannot provide
+the kernel's atomic no-follow guarantee against another process changing the
+path during open. A store whose log or head is a symlink or another non-regular
+file is never verified, `append()` refuses it (`committed=False`), and
+`repair_head()` declines it.
+
+The full missing-directory scan, creation, ledger registration and initial
+parent sync run under one process-wide construction lock. A sibling store
+cannot return writable while a shared ancestor is still being registered or
+synced. Like the store lock, this only coordinates threads in this process;
+independent processes are not serialized.
 
 **Ordering inside one process.** Every store on the same symlink-resolved
 directory shares one re-entrant lock. A head publication holds it from the

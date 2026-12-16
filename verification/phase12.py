@@ -1465,7 +1465,9 @@ def t_12b_durable_order_and_unreadable_log() -> None:
             head_at = trace.index(("replace", "receipts.log.head"))
             assert ("fsync", "log") in trace[:head_at], trace
             if _os.name != "nt":
-                assert trace[head_at + 1:] == [("open", path.name), ("fsync", "dir")], trace
+                assert trace[head_at + 1:head_at + 3] == [
+                    ("open", path.name), ("fsync", "dir")
+                ], trace
 
         host_broker.os.fsync = fsync
         host_broker.os.replace = replace
@@ -1896,6 +1898,96 @@ def t_12b_sync_failures_are_process_wide() -> None:
         assert got["store_verified"] is False and broker.store_ok is False, got
 
 
+def t_12b_concurrent_directory_construction() -> None:
+    import threading
+
+    import host_broker
+    from host_broker import AuthorityStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        shared = root / "shared"
+        alias = root / "alias"
+        try:
+            alias.symlink_to(root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            alias = root
+        created, release, attempted, finished = (threading.Event() for _ in range(4))
+        real_mkdir, real_sync = host_broker.os.mkdir, host_broker._fsync_dir
+        real_lock = host_broker._LEDGER.construction_lock
+        outcomes = {}
+        sync_failures = []
+        root_synced = threading.Event()
+
+        class SignallingLock:
+            def __enter__(self):
+                if threading.current_thread().name == "sibling":
+                    attempted.set()
+                real_lock.acquire()
+
+            def __exit__(self, *args):
+                real_lock.release()
+
+        def mkdir(path, *args, **kwargs):
+            real_mkdir(path, *args, **kwargs)
+            if Path(path) == shared:
+                created.set()
+                if not release.wait(5):
+                    raise AssertionError("constructor was not released")
+
+        def sync(path):
+            if Path(path) == root:
+                if not sync_failures:
+                    sync_failures.append(path)
+                    raise OSError("injected shared ancestor sync failure")
+            real_sync(path)
+            if Path(path) == root:
+                root_synced.set()
+
+        def construct(name, path):
+            try:
+                store = AuthorityStore(path / "receipts.log", secret=b"secret")
+                if name == "sibling" and not root_synced.is_set():
+                    outcomes[name] = "returned before shared sync"
+                    return
+                store.append({"kind": "event", "event": "note", "dedup_id": name})
+                outcomes[name] = "writable"
+            except OSError:
+                outcomes[name] = "sync failed"
+            finally:
+                if name == "sibling":
+                    finished.set()
+
+        host_broker.os.mkdir, host_broker._fsync_dir = mkdir, sync
+        host_broker._LEDGER.construction_lock = SignallingLock()
+        first = threading.Thread(target=construct, args=("first", shared / "a"))
+        sibling = threading.Thread(
+            name="sibling", target=construct, args=("sibling", alias / "shared" / "b")
+        )
+        try:
+            first.start()
+            assert created.wait(5), "first constructor did not create ancestor"
+            sibling.start()
+            assert attempted.wait(5), "sibling did not attempt construction"
+            returned_early = finished.is_set()
+        finally:
+            release.set()
+            first.join(5)
+            if sibling.ident is not None:
+                sibling.join(5)
+            host_broker.os.mkdir, host_broker._fsync_dir = real_mkdir, real_sync
+            host_broker._LEDGER.construction_lock = real_lock
+        assert not first.is_alive() and not sibling.is_alive(), "constructor hung"
+        assert not returned_early, "sibling returned before shared ancestor was registered"
+        assert outcomes == {"first": "sync failed", "sibling": "writable"}, outcomes
+        assert len(sync_failures) == 1, sync_failures
+        assert host_broker._path_key(shared) not in host_broker._LEDGER.dirs
+        retried = AuthorityStore(alias / "shared" / "b" / "receipts.log", secret=b"secret")
+        retried.append({"kind": "event", "event": "note", "dedup_id": "retry"})
+        assert retried.verify()
+        assert host_broker._path_key(shared) not in host_broker._LEDGER.dirs
+
+
 def t_12b_one_durability_ledger() -> None:
     """Round-8: one process-wide ledger, keyed by resolved path, consulted by
     the verified snapshot. Covers symlink aliases, directories registered one
@@ -2091,8 +2183,6 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
     directory sync; a symlinked log or head is never verified or written."""
     import errno as _errno
     import os as _os
-    import pathlib as _pathlib
-
     import host_broker
     from host_broker import AuthorityStore, HostBroker, MockObserver, StoreAppendError
 
@@ -2100,42 +2190,51 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
     with tempfile.TemporaryDirectory() as td:
         td = Path(_os.path.realpath(td))
 
-        # 1. Unreadable head over an empty log: never mistaken for a new store.
+        # 1. A genuinely absent head is distinct from metadata and read errors.
         root = td / "eio"
         store = AuthorityStore(root / "receipts.log", secret=secret)
         assert store.verify() is True, "a new, empty store with no head verifies"
         head_path = store.head_path
-        real_read_text = _pathlib.Path.read_text
-        real_lstat = host_broker.os.lstat
+        assert not head_path.exists() and not store.path.exists()
+        store.append({"kind": "event", "event": "note", "dedup_id": "original"})
+        before = (store.path.read_bytes(), head_path.read_bytes())
+        real_fstat, real_read = host_broker.os.fstat, host_broker.os.read
+        head_ino = _os.stat(head_path).st_ino
+        hits = {"read": 0, "metadata": 0}
 
-        def read_text(self, *a, **k):
-            if self == head_path:
+        def read(fd, size):
+            if real_fstat(fd).st_ino == head_ino:
+                hits["read"] += 1
                 raise OSError(_errno.EIO, "injected: head unreadable")
-            return real_read_text(self, *a, **k)
+            return real_read(fd, size)
 
-        def lstat(path, *a, **k):
-            # The head is probed with lstat before it is opened; EIO there
-            # (a metadata error) is unreadable too, never absence.
-            if Path(path) == head_path:
+        def fstat(fd):
+            result = real_fstat(fd)
+            if result.st_ino == head_ino:
+                hits["metadata"] += 1
                 raise OSError(_errno.EIO, "injected: head metadata unreadable")
-            return real_lstat(path, *a, **k)
+            return result
 
-        _pathlib.Path.read_text = read_text
-        host_broker.os.lstat = lstat
-        try:
-            assert store.verify() is False, "EIO on the head is not absence"
-            broker = HostBroker(store, MockObserver({}))
-            assert broker.store_ok is False, broker.recover()
+        for fault in ("metadata", "read"):
+            if fault == "metadata":
+                host_broker.os.fstat = fstat
+            else:
+                host_broker.os.read = read
             try:
-                store.append({"kind": "event", "event": "note", "dedup_id": "a"})
-                raise AssertionError("no genesis head over an unreadable head")
-            except StoreAppendError as exc:
-                assert exc.committed is False and exc.unverified is True
-            assert not head_path.exists() and not store.path.exists()
-        finally:
-            _pathlib.Path.read_text = real_read_text
-            host_broker.os.lstat = real_lstat
-        assert HostBroker(store, MockObserver({})).store_ok is True
+                assert store.verify() is False, fault
+                broker = HostBroker(store, MockObserver({}))
+                assert broker.store_ok is False, broker.recover()
+                try:
+                    store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+                    raise AssertionError("no append over an unreadable head")
+                except StoreAppendError as exc:
+                    assert exc.committed is False and exc.unverified is True
+                assert hits[fault] > 0, f"{fault} injection was not reached"
+            finally:
+                host_broker.os.fstat = real_fstat
+                host_broker.os.read = real_read
+            assert (store.path.read_bytes(), head_path.read_bytes()) == before
+            assert store.verify() and HostBroker(store, MockObserver({})).store_ok
 
         # 2. repair_head: a failure to open the log is retryable, not a sync
         # failure; the retry fsyncs the log before publishing the head.
@@ -2147,18 +2246,18 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
         store.head_path.write_bytes(lag_head)  # one-row lag after a "restart"
         host_broker._LEDGER.forget(store.path)
         store = AuthorityStore(root / "receipts.log", secret=secret)
-        real_open = _pathlib.Path.open
+        real_open = host_broker.os.open
 
-        def open_fails(self, mode="r", *a, **k):
-            if self == store.path and "a" in mode:
+        def open_fails(path, flags, *a, **k):
+            if Path(path) == store.path and flags & _os.O_APPEND:
                 raise OSError(_errno.EMFILE, "injected: open failed")
-            return real_open(self, mode, *a, **k)
+            return real_open(path, flags, *a, **k)
 
-        _pathlib.Path.open = open_fails
+        host_broker.os.open = open_fails
         try:
             assert store.repair_head() is False
         finally:
-            _pathlib.Path.open = real_open
+            host_broker.os.open = real_open
         assert last["payload_digest"] not in store._unsynced, "open failure is retryable"
         assert store.head_path.read_bytes() == lag_head
         trace: list[str] = []
@@ -2284,6 +2383,122 @@ def t_12b_head_absence_publication_and_symlinks() -> None:
                 assert target.verify() is True and len(target.records()) == 2
 
 
+def t_12b_append_uses_open_descriptor() -> None:
+    import os
+
+    from host_broker import AuthorityStore
+
+    # Windows does not allow this path-replacement race while os.open's handle
+    # is live; the no-follow fallback is exercised separately there.
+    if os.name == "nt":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        store = AuthorityStore(root / "store" / "receipts.log", secret=b"secret")
+        store.append({"kind": "event", "event": "note", "dedup_id": "original"})
+        victim = root / "victim"
+        victim.write_bytes(store.path.read_bytes())
+        before = victim.read_bytes()
+        moved = root / "original-log"
+        real_read_fd = store._read_fd
+        swaps = []
+
+        def swap():
+            store.path.rename(moved)
+            store.path.write_bytes(victim.read_bytes())
+            swaps.append(True)
+
+        def read_then_swap(fd):
+            text = real_read_fd(fd)
+            if not swaps:
+                swap()
+            return text
+
+        store._read_fd = read_then_swap
+        try:
+            result = store.append({"kind": "event", "event": "note", "dedup_id": "attack"})
+        finally:
+            store._read_fd = real_read_fd
+        assert swaps, "replacement injection did not fire"
+        assert victim.read_bytes() == before, "append wrote the replacement file"
+        assert result["dedup_id"] == "attack"
+        assert b'"dedup_id": "attack"' in moved.read_bytes(), "opened descriptor lost"
+
+
+def t_12b_descriptor_fallback_and_fifo() -> None:
+    import os
+    import threading
+
+    import host_broker
+    from host_broker import AuthorityStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        store = AuthorityStore(root / "store" / "receipts.log", secret=b"secret")
+        victim = root / "victim"
+        victim.write_text("victim", encoding="utf-8")
+        safe = root / "safe"
+        safe.write_text("safe", encoding="utf-8")
+        moved = root / "moved"
+        real_open = host_broker.os.open
+
+        def swap_to_link(path, flags, *args, **kwargs):
+            if Path(path) == safe:
+                safe.rename(moved)
+                safe.symlink_to(victim)
+            return real_open(path, flags, *args, **kwargs)
+
+        missing = [name for name in ("O_NOFOLLOW", "O_NONBLOCK") if hasattr(os, name)]
+        values = {name: getattr(os, name) for name in missing}
+        try:
+            for name in missing:
+                delattr(os, name)
+            host_broker.os.open = swap_to_link
+            try:
+                store._open_regular(safe, os.O_RDONLY)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("fallback accepted a symlink swapped during open")
+        finally:
+            host_broker.os.open = real_open
+            for name, value in values.items():
+                setattr(os, name, value)
+        assert safe.is_symlink() and victim.read_text(encoding="utf-8") == "victim"
+
+        if not hasattr(os, "mkfifo"):
+            return
+        log_store = AuthorityStore(root / "fifo-log" / "receipts.log", secret=b"secret")
+        os.mkfifo(log_store.path)
+        head_store = AuthorityStore(root / "fifo-head" / "receipts.log", secret=b"secret")
+        head_store.append({"kind": "event", "event": "note", "dedup_id": "a"})
+        head_store.head_path.unlink()
+        os.mkfifo(head_store.head_path)
+        result = {}
+
+        def exercise_fifos():
+            for name, fifo_store in (("log", log_store), ("head", head_store)):
+                result[f"verify-{name}"] = fifo_store.verify()
+                result[f"repair-{name}"] = fifo_store.repair_head()
+                try:
+                    fifo_store.append({"kind": "event", "event": "note", "dedup_id": name})
+                except Exception as exc:  # noqa: BLE001 - capture nonblocking refusal
+                    result[f"append-{name}"] = type(exc).__name__
+
+        thread = threading.Thread(target=exercise_fifos)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive(), "nonblocking FIFO operation hung"
+        assert result == {
+            "verify-log": False,
+            "repair-log": False,
+            "append-log": "StoreAppendError",
+            "verify-head": False,
+            "repair-head": False,
+            "append-head": "StoreAppendError",
+        }, result
+
+
 def t_12b_publication_lock_and_fifo_links():
     """Round 10: a head publication (mark, rename, directory sync) holds the
     store directory's lock, so a concurrent repair cannot clear the mark
@@ -2307,42 +2522,73 @@ def t_12b_publication_lock_and_fifo_links():
         repairer = AuthorityStore(root / "receipts.log", secret=secret)
         reader = AuthorityStore(root / "receipts.log", secret=secret)
         results: dict[str, object] = {}
-        window: list[object] = []
-        real_replace = host_broker.os.replace
+        attempts = {name: _threading.Event() for name in ("repair", "verify")}
+        entered = {name: _threading.Event() for name in attempts}
+        finished = {name: _threading.Event() for name in attempts}
+        synced = _threading.Event()
+        violations = []
+        real_replace, real_sync = host_broker.os.replace, host_broker._fsync_dir
+        real_lock = host_broker._LEDGER.lock
+
+        class SignallingLock:
+            def __init__(self, lock):
+                self.lock = lock
+
+            def __enter__(self):
+                name = _threading.current_thread().name
+                if name in attempts:
+                    attempts[name].set()
+                self.lock.acquire()
+                if name in entered:
+                    if not synced.is_set():
+                        violations.append(name)
+                    entered[name].set()
+
+            def __exit__(self, *args):
+                self.lock.release()
 
         def call(name, fn):
-            results[name] = fn()
+            try:
+                results[name] = fn()
+            finally:
+                finished[name].set()
+
+        def sync(directory):
+            real_sync(directory)
+            if Path(directory) == root:
+                synced.set()
 
         def replace_with_contenders(src, dst):
             threads = [
                 _threading.Thread(
-                    target=call, args=("repair", repairer.repair_head), daemon=True
+                    name="repair", target=call, args=("repair", repairer.repair_head), daemon=True
                 ),
                 _threading.Thread(
-                    target=call, args=("verify", reader.verify), daemon=True
+                    name="verify", target=call, args=("verify", reader.verify), daemon=True
                 ),
             ]
+            replace_with_contenders.threads = threads
             for thread in threads:
                 thread.start()
-            for thread in threads:
-                thread.join(0.3)
-            # Before the rename: both contenders are still waiting, so the
-            # repair's directory sync has not cleared the writer's mark.
-            window.append([t.is_alive() for t in threads])
-            window.append(host_broker._LEDGER.entries_pending(root))
-            window.append(dict(results))
-            replace_with_contenders.threads = threads
+            assert all(event.wait(5) for event in attempts.values()), "lock not attempted"
+            assert not any(event.is_set() for event in entered.values()), "entered before sync"
+            assert host_broker._LEDGER.entries_pending(root)
+            assert results == {}
             return real_replace(src, dst)
 
-        host_broker.os.replace = replace_with_contenders
+        host_broker._LEDGER.lock = lambda directory: SignallingLock(real_lock(directory))
+        host_broker.os.replace, host_broker._fsync_dir = replace_with_contenders, sync
         try:
             writer.append({"kind": "event", "event": "note", "dedup_id": "b"})
         finally:
             host_broker.os.replace = real_replace
-        for thread in replace_with_contenders.threads:
-            thread.join(10)
-            assert not thread.is_alive(), "a contender never got the lock"
-        assert window == [[True, True], True, {}], window
+            host_broker._fsync_dir = real_sync
+            try:
+                assert all(event.wait(10) for event in finished.values()), "contender hung"
+            finally:
+                host_broker._LEDGER.lock = real_lock
+        assert synced.is_set() and all(event.is_set() for event in entered.values())
+        assert violations == [], violations
         # After the publication completed: the head they verify is the
         # synced one, naming the newest row.
         assert results == {"repair": True, "verify": True}, results
@@ -2499,6 +2745,9 @@ def t_12a_concurrent_dispatch_applies_once() -> None:
 
 def run() -> int:
     checks = [
+        ("12b concurrent directory construction", t_12b_concurrent_directory_construction),
+        ("12b append keeps opened descriptor", t_12b_append_uses_open_descriptor),
+        ("12b descriptor fallback + FIFO", t_12b_descriptor_fallback_and_fifo),
         ("12a concurrent dispatch applies once", t_12a_concurrent_dispatch_applies_once),
         ("12b publication lock + FIFO links", t_12b_publication_lock_and_fifo_links),
         ("12b head absence, publication, symlinks",
