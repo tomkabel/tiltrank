@@ -245,6 +245,24 @@ def test_skill_md_stays_within_the_line_budget() -> None:
     assert lines <= LINE_BUDGET, f"SKILL.md is {lines} lines, budget is {LINE_BUDGET}"
 
 
+def test_portable_metadata_is_a_string_map_and_host_keys_are_scoped() -> None:
+    """Agent Skills `metadata` is a string-to-string map (issue 58). Only the
+    documented host extension (`hermes`) may hold a non-string value, and the
+    README must not claim strict spec compliance while it does."""
+    front = SKILL.split("---", 2)[1]
+    block = re.search(r"^metadata:\n((?:[ ]{2}.*\n?)+)", front, re.M)
+    assert block, "metadata block not found"
+    top = re.findall(r"^[ ]{2}(\w+):[ ]*(.*)$", block.group(1), re.M)
+    portable = {k: v for k, v in top if k != "hermes"}
+    assert portable == {"origin": "custom"}, portable
+    assert all(v and not v.startswith(("[", "{")) for v in portable.values())
+    assert {k for k, _ in top} - set(portable) == {"hermes"}
+    readme = (Path(__file__).resolve().parents[3] / "README.md").read_text(
+        encoding="utf-8"
+    )
+    assert "spec--compliant" not in readme
+
+
 def test_payload_example_does_not_show_a_confident_lead() -> None:
     """The example used to be the demo's exact vectors, so every run was primed
     with a `Separated` lead shaped like the demo's. It must escalate instead."""

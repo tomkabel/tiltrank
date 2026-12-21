@@ -2015,9 +2015,9 @@ def grade_attempts(
 
     if evaluated:
         lo, hi = wilson(broken, evaluated, digits=None)
-        # Zero observed breaks is not proof of a low break rate: 35 clean of
-        # 35 still leaves a Wilson upper bound above 10%. The gate is the
-        # unrounded upper bound, inclusive, for every nonempty evaluated set.
+        # With zero breaks, the 95% Wilson upper bound exceeds 10% at 34
+        # scored runs and falls below 10% at 35. Compare the unrounded bound
+        # inclusively for every nonempty evaluated set.
         cond_verdict = "PASS" if hi <= break_gate else "FAIL"
     else:
         lo, hi = 0.0, 0.0

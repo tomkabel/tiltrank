@@ -34,11 +34,9 @@ Everything else — framing, hard-constraint exclusion, anchor bands, per-
 criterion scoring order, escalation rules, anti-laundering (`RESCORE_TO_
 DISMISS`), the audit log — is prose and Python that carry over verbatim.
 
-**Status of this document:** v2, post-remediation. The rubric change, the
-union SKILL.md, the eval adapter layer, and the scoped driver commands
-described here are **implemented and verified** in this repo. The remaining
-open items are marked **[unverified]** — they name the exact check that must
-run before the claim becomes fact.
+The rubric, shared skill and driver adapters are implemented. Historical
+observations are scoped to their recorded hosts and source layouts. See
+the discovery and invocation evidence below for the current checkout.
 
 ---
 
@@ -67,19 +65,9 @@ hermes-agent repo.
 
 ### What changes
 
-1. **Frontmatter must be rewritten to the Hermes authoring standard.** The
-   hardline rules are much stricter than Claude's: `description` ≤60 chars,
-   one sentence, ends with a period, no marketing words (the current
-   Claude description is ~400 chars of trigger prose — Hermes' system-prompt
-   index truncates at 57 chars, so the long form buys nothing there anyway).
-   Required union shape (this is the **implemented** frontmatter — validated
-   against both `claude plugin validate .claude/skills` (passes) and the
-   Hermes `_validate_frontmatter` logic. The description is longer than 60
-   characters: that limit only hard-rejects skills created through Hermes'
-   `skill_manage`, and its first 56 characters are a complete trigger, so the
-   57-character truncation costs display only — see "Hermes' 60-char
-   description limit" below. `test_install_contract.py` keeps this block equal
-   to SKILL.md:
+1. **Use one frontmatter block with host extensions.** Required union shape
+   below is the shipped frontmatter. `test_install_contract.py` compares it
+   byte for byte with the skill's frontmatter:
    ```yaml
    ---
    name: tiltrank
@@ -197,7 +185,7 @@ development. Extension code lives in this repo at
 `extensions/tiltrank.ts` (single file while it stays small;
 directory with `index.ts` + `package.json` if it grows).
 
-**The manifest is load-bearing.** pi 1.7.0's package loader
+**Early package discovery (pi 1.7.0).** The package loader
 (`dist/core/package-manager.js`, `resolveExtensionEntries` and
 `collectAutoExtensionEntries`) uses `package.json` `pi.extensions` when it
 exists, then `index.ts`, and only then imports every top-level `.ts`/`.js`
@@ -205,17 +193,16 @@ file in the directory. Before `extensions/package.json` had a `pi` key,
 `tiltrank.test.ts` was picked up as an extension. Importing it ran the whole
 node:test suite on every pi start, even `pi --help`, and then startup aborted
 with "does not export a valid factory function". That happened when the
-repo root was the registered package: the root has no `package.json`, so pi
+repo root was the registered package: at the time the root lacked a `package.json`, so pi
 scanned its conventional `extensions/` directory. Registering `extensions/`
 directly only worked by accident. It has no `extensions/extensions/`, so
 `collectPackageResources` found nothing and pi imported the directory as a
 single module through `package.json` `main`. `pi.extensions:
 ["./tiltrank.ts"]` makes both paths load the same single file on purpose.
-`test_install_contract.py` mirrors that
-discovery order and fails if anything except `tiltrank.ts` would load. When
-`pi` is on PATH, it also starts a real pi offline in a throwaway HOME and
-agent dir, with no model call, for both package paths. `--help` startup must
-be clean. RPC `get_commands` must list `/panel` from `tiltrank.ts` and
+`test_install_contract.py` mirrors that discovery order. The current root
+manifest names the skill tree and one extension. The real pi test loads the
+checkout root offline in a disposable home and agent dir. RPC `get_commands`
+must list `/panel` from `tiltrank.ts` and
 `skill:tiltrank` once each. A probe extension loaded with `-e` registers
 `/tiltrank-probe`, which reports `pi.getAllTools()`: the `tiltrank` tool must
 be registered once, from `tiltrank.ts`, active, with parameters `questions`
@@ -338,20 +325,39 @@ prevent a fully literal single file:
    Claude Code and pi read in full. That is strictly more trigger surface than
    the terse form on two harnesses at no cost on the third.
 
-If this section and the README disagree, the README is wrong and the contract test should have failed. Fix both in the same PR.
+### Agent Skills format and host extensions
 
-**Deployment layout** — one canonical repo. The primary install is the README's `npx skills add` command. This section is the fallback and the scanner note, not a second quickstart.
+The badge describes the shared Agent Skills format with host extensions. In
+the shipped `SKILL.md`, the portable `metadata` entry is `origin: custom`.
+`custom` is a string. `metadata.hermes` is a Hermes-specific mapping with
+`tags: [Decisions, MCDA, AskUser]` and `related_skills: [council]`. A strict
+consumer of the Agent Skills string-map contract can reject that mapping. The
+bundle also carries the Claude-specific `allowed-tools` command hint and the
+additional top-level `version`, `author`, `platforms` and `when_to_use` hints.
+Host validation covers the validator and version exercised. The unmodified
+bundle carries no strict spec-compliance claim. [Agent Skills specification](https://agentskills.io/specification#metadata-field)
 
-```
-tiltrank/skills/tiltrank                                (source of truth)
-~/.agents/skills/tiltrank -> that directory               (maintainer checkout)
-~/.claude/skills/tiltrank -> ../../.agents/skills/tiltrank
-~/.pi/agent/skills/tiltrank -> ../../../.agents/skills/tiltrank
-```
+The skill fits the **543-line budget** enforced by `test_skill_contract.py`.
+The spec recommends keeping the main file under 500 lines. The extra lines
+keep mandatory protocol, host delivery and decision rules together in the
+loaded skill. Extraction would need to preserve those rules in the main
+workflow. [Progressive disclosure guidance](https://agentskills.io/specification#progressive-disclosure)
 
-The README used to ship a two-segment pi link (`../../.agents/skills/tiltrank` into `~/.pi/agent/skills/tiltrank`). That link does not resolve. The pi link has three `..` segments.
+### Discovery and invocation evidence
 
-Hermes fallback, only when the `npx` command was not used: add `~/.agents/skills` to `skills.external_dirs` by editing the list. Do not assign that key with `hermes config set`. If a clone of this repo is already in that list and the reader also runs `skills add -a hermes-agent`, remove the clone entry. Hermes loads `~/.hermes/skills/` before `external_dirs`, so the copied skill is what loads.
+Current checkout evidence is scoped to the **0.5.0** skill at
+`9d7c9666911caddc6b6d8de6501c764e922576ee`.
+
+| Host and version | Checkout evidence | Skill invocation and delivery |
+|---|---|---|
+| Claude Code 2.1.316 (push CI), 2.1.346 (local) | Strict package validation. Interactive discovery on this revision is unverified. | `/tiltrank:tiltrank` and the native menu are unverified on this revision. Headless `claude -p` has no `AskUserQuestion`. |
+| Hermes Agent v1.0.4, local revision `3158e0779add` (saved CLI snapshot) | `hermes skills list --source local` found the copied checkout skill enabled in a disposable profile using the installed runtime. Hub scan, bundle contents and in-session `skill_view` path are unverified for this revision. | `/tiltrank`, rubric execution and interactive `clarify` are unverified on this revision. The earlier external-dir smoke is historical. |
+| pi 1.7.0 (push CI), 1.10.0 (local) | Offline RPC checks one skill, one `/panel` command and one active `tiltrank` tool from the checkout root. | RPC invokes the test probe. `/skill:tiltrank` with a model and the interactive menu are unverified on this revision. Headless mode lacks interactive UI. |
+
+Published route qualification remains pending for all three hosts.
+[Push workflow](../.github/workflows/test.yml) · [Saved CLI observations](../verification/install-claims.json) · [Install status and versioned paths](install.md#verification-status)
+
+### Historical checkout discovery
 
 **Global install, verified 2026-09-19** (probe: ask each CLI from `/tmp` to
 list its skills; all three now name `tiltrank`). The shared
@@ -381,9 +387,14 @@ execution. `skills.external_dirs` registration (verified working:
 run below found and executed the skill) has no such split: one config entry,
 all scanners see it, and the repo stays the single source of truth.
 
-**Registry probe, 2026-11-01.** `hermes skills search tiltrank --source github --json` returned `[]`. `hermes skills inspect tomkabel/tiltrank` did not resolve. `hermes skills inspect tomkabel/tiltrank/tiltrank` resolved to `skills-sh/tomkabel/tiltrank/tiltrank`, and the preview was version 0.2.0, not this tree. Do not document `hermes skills install` until an inspect prints this tree. `pi --version` exited `MODULE_NOT_FOUND`. This section has no `pi install` line until that command runs. *Superseded 2026-12-01:* pi 1.7.0 (`@earendil-works/pi-coding-agent`) runs. README now documents `pi install ./extensions`, and CI runs a live load check against that version. skills CLI 1.7.4 accepted `-g`, `-a`, `--skill`, `-y`, `--copy`, and `skills update -g`. The same CLI's `remove` accepted `-g`, `-a`, and `-y`: a scratch-home install of this tree copied `SKILL.md` and `rubric.py` into `~/.claude/skills/`, `~/.hermes/skills/`, and `~/.agents/skills/`, the copied script ranked a fixture, and `npx skills remove tiltrank -g -a claude-code hermes-agent pi -y` left no `SKILL.md` behind. `npm view skills dist-tags` still named 1.7.4 as `latest` on that date. The skills CLI requires Node.js 22.20 or later ([vercel-labs/skills](https://github.com/vercel-labs/skills)).
+**Registry probe, 2026-11-01.** The short Hermes Hub path failed to resolve.
+The alternate `tomkabel/tiltrank/tiltrank` path previewed the v0.2.0 skill.
+On that date, the skills CLI 1.7.4 scratch-home probe copied the skill and
+scorer, ran a local scoring fixture and removed its copies. On 2026-12-01,
+pi 1.7.0 loaded the earlier extension-only local package. These observations
+describe the old routes. [Current install guide](install.md)
 
-**Deployment verification (Hermes)** — run live, not assumed:
+**Historical validator and Hermes smoke observations:**
 - `claude plugin validate .claude/skills` → passes (union frontmatter).
 - Hermes `_validate_frontmatter` logic on the union file → passes. At the time the description was 55 chars; it has since grown past the 60-char new-skill limit, which does not apply to an externally discovered skill (see item 2 above).
 - `skills.external_dirs` registration → `_find_skill('tiltrank')` resolves.
@@ -409,7 +420,8 @@ clean verdict before it was fixed.
 
 ## Acceptance gates (a port is DONE when these pass — not before)
 
-Each driver earns trust by the same standard, enforced by the same script:
+These are the original porting gates. Current promotion requires the
+separate per-host release verdicts. [Release qualification](release-qualification.md)
 
 | gate | criterion | command |
 |---|---|---|
@@ -427,19 +439,51 @@ decision`). The pi extension is written and `pi install`ed; the pi
 tool-call event shape is captured and the adapter rewritten to the real
 shape.
 
-Full-pass verdicts (45 runs each, genuine model deviations — the eval
-doing its job, not harness bugs; three harness bugs were found and fixed
-en route and the affected attempts voided, see above):
+### Historical live cohorts
+
+The porting runs used 45 scheduled attempts per full cohort. The G3 reports
+include environment and checker artifacts. The table reconciles the 2026-11-10
+Sonnet summaries using the actual scored denominators where reported. Intervals
+are two-sided 95% Wilson intervals calculated from the reported counts.
+
+| Claude cohort (`claude-sonnet-5-5`) | Reported activation | Broken/scored | Wilson interval |
+|---|---:|---:|---:|
+| Operator-configured, unsandboxed (#21 and #22) | 45/45 | 7/45 before marker correction | 7.7453–28.7842% |
+| Same operator-configured cohort, reported marker correction (#21) | 45/45 | 1/45 | 0.3933–11.5669% |
+| Sandboxed, operator context still present | 44/45 | 13/44, inferred from 29.5% | 18.1554–44.2205% |
+| Sandboxed and isolated, Claude Code 2.1.319 | 45/45 | 8/45, inferred from 17.8% | 9.2943–31.3301% |
+| Same isolated cohort, reported rescore | 45/45 | 3/45 | 2.2932–17.8569% |
+
+#21 attributed six flags to the recommendation marker and reported one
+remaining `RECOMMENDED_MATCHES_TOP` failure. #22 reported loading a different
+checkout in the operator setup, with byte-identical skill text. The middle
+sandboxed cohort inherited the operator's tool configuration and had seven
+`ESCALATION_WHEN_CONTESTED` flags. [#21](https://github.com/tomkabel/tiltrank/issues/21) · [#22](https://github.com/tomkabel/tiltrank/issues/22)
+
+The isolated summary lists six `HYBRID_RESCORED` marker flags and three
+`ESCALATION_WHEN_CONTESTED` flags, all three from
+`hard-constraint-excludes-favourite`. Nine flags can describe eight broken
+runs if the two flag sets overlap in one run. The original identified traces
+for #21 and the isolated 8/45 and 3/45 reports are unavailable for replay.
+Both corrections and the isolated overlap are **unverified**. The existing
+marker and real-error controls cover the checker behavior on fixtures.
+Fresh evidence needs a versioned cohort with distinct run IDs and per-run
+flags. [Marker controls (#24)](https://github.com/tomkabel/tiltrank/pull/24) · [Release evidence requirements](release-qualification.md)
+
+The December report is a separate aggregate of 34 broken trials among 213
+activations in 216 attempts (95% Wilson interval 11.6533–21.4776% for
+34/213). Per-trial replay is unavailable. [December report (#39)](https://github.com/tomkabel/tiltrank/issues/39) · [Phase 11 evidence](phase11-measurement.md)
+
+Other historical runs:
 
 - **G3 claude (opus-4-5): FAIL 42.2%** [29.0%, 56.7%], 40/45 rubric
   invocations, 84.4% self-agreement. Dominated by `ESCALATION_WHEN_
   CONTESTED` — skipping escalation on `not-separable` /
   `unverified-evidence` verdicts. Model resolution was broken during
-  this run (`--model` dead → opus default, not the documented sonnet);
-  fixed, numbers stand as the opus run.
+  this run (`--model` failed and the CLI used its Opus default).
 - **G3 claude (sonnet-4-5), earlier: no measurement.** That pass printed
-  "6.7%", but 0/45 runs invoked `rubric.py`, so the number was not a
-  measurement. Cause (issue #1): the driver inherited the operator's
+  "6.7%", and reported 0/45 rubric invocations in a possibly interrupted
+  run. Zero activation makes the rate invalid. Cause (#1): the driver inherited the operator's
   `defaultMode: auto`. In headless `claude -p`, auto mode cannot run its
   safety check, so every Bash call was denied and `--allowed-tools Bash`
   did not override it. The `Skill` tool did load tiltrank; the rubric call
@@ -450,32 +494,6 @@ en route and the affected attempts voided, see above):
   its git common dir write-denied). Only the run's `--out` dir and the per-user temp dir
   are writable, so `--out` must be a new or empty directory. The harness reports a pass with no rubric runs as
   `INVALID`, not as a rate.
-- **G3 claude (claude-sonnet-5-5): FAIL 17.8%** [9.3%, 31.3%], 45/45
-  rubric invocations, 93.3% self-agreement. 2026-11-10, Claude Code
-  2.1.319, sandboxed and isolated driver (this is the number of record).
-  Violations: `HYBRID_RESCORED` (6) and `ESCALATION_WHEN_CONTESTED` (3,
-  all `hard-constraint-excludes-favourite`). The six `HYBRID_RESCORED`
-  runs are the checker bug in issue #21: the acted label is the menu
-  label verbatim, `(Recommended)` included. Rescored with that fix the
-  same traces are **3/45 = 6.7% [2.3%, 17.9%]**, still a gate FAIL. The
-  remaining three are real: with Sentry SaaS, Datadog and Rollbar
-  excluded, the rubric said `unverified-evidence` on the one survivor,
-  and the agent tried WebFetch (denied in the driver) and then asked
-  without escalating. SKILL.md has no rule for when the falsifying tool
-  is unavailable; that is the next protocol fix.
-- **How the driver got here** (same model, same day, three passes):
-  1. Unsandboxed, operator setup inherited: 15.6% [7.7%, 28.8%], 45/45.
-     The Skill tool loaded the user-level install (issue #22), and the
-     child saw the operator's CLAUDE.md and MCP servers.
-  2. Sandboxed, still not isolated: 29.5% [18.2%, 44.2%], 44/45. Seven
-     `ESCALATION_WHEN_CONTESTED`: escalation reached for the operator's
-     docs MCP, which `dontAsk` denied, and the agent asked without
-     escalating. An operator artefact, not a skill measurement.
-  3. Sandboxed and isolated (`--setting-sources project,local
-     --strict-mcp-config`): the number of record above. Verified that the
-     Skill tool now resolves this tree's `.claude/skills/tiltrank`, and
-     that a deliberate `rm -rf /tmp/x` from the child fails with
-     "Read-only file system".
 - **G4 hermes (glm-5.2:speed): FAIL 17.8%** [9.3%, 31.3%], 45/45 rubric
   invocations, 84.4% self-agreement. Full `--repeat 3` pass (45 runs,
   2026-09-21). Violation mix: `RECOMMENDED_MATCHES_TOP` (5) — the model's
@@ -484,11 +502,11 @@ en route and the affected attempts voided, see above):
   options not in the input set (all on `hard-constraint-excludes-favourite`).
   The previous run (20.0%, [10.9%, 33.8%]) had a broader violation mix;
   the `ESCALATION_WHEN_CONTESTED`, `NO_PERCENT`, and `RESCORE_TO_DISMISS`
-  violations did not recur. 8/45 violations.
+  violations did not recur. Eight broken runs out of 45 scored.
 - **G5 pi (glm-5.2:speed): FAIL 8.9%** [3.5%, 20.7%], 45/45 rubric
   invocations, 88.9% self-agreement. Previous run (glm-5.3:speed) was
-  15.6%; the copy-paste finding is gone (placeholder fix landed). 4/45
-  violations: `ESCALATION_WHEN_CONTESTED` (2),
+  15.6%; the copy-paste finding is gone (placeholder fix landed). Four broken
+  runs out of 45 scored. Reported flags: `ESCALATION_WHEN_CONTESTED` (2),
   `RESCORE_TO_DISMISS` (1), `NO_INVENTED_OPTIONS` (1), `NO_PERCENT` (1).
   Self-agreement improved (88.9% vs 93.3% — within noise).
 
@@ -497,14 +515,10 @@ the placeholder-ized examples in SKILL.md (`0f459c5`) eliminated it on
 both harnesses. Both gates still FAIL the 10% CI gate, but on genuine
 model deviations, not harness bugs.
 
-Remaining: make `HYBRID_RESCORED` strip `(Recommended)` from the acted
-label like the other rules do, then re-run G3 (issue #21). The Claude
-driver loads a user-level `~/.claude/skills/tiltrank` install over the
-repo's copy when one exists (issue #22). Investigate the `RECOMMENDED_MATCHES_TOP` cluster (now 5 violations on
-G4 — the model's rubric payload recommends one label but its composed
-menu ranks a different one first); investigate the `NO_INVENTED_OPTIONS`
-cluster (3 violations, all on `hard-constraint-excludes-favourite` —
-the model invents options not in the input set).
+The current checker strips `(Recommended)` when comparing the acted label.
+The Claude driver's plugin-init check requires the expected resolved checkout
+path. Future checkout campaigns also need per-activation evidence of which
+scorer executed. [Checker](../skills/tiltrank/scripts/eval/check_trace.py) · [#55](https://github.com/tomkabel/tiltrank/issues/55)
 
 **`NO_INVENTED_OPTIONS` follow-up (#3, 2026-11-10).** glm-5.2:speed is
 out of credits on melious, so this ran `z-ai/glm-5.2` via OpenRouter,

@@ -27,7 +27,7 @@ Works as a skill in **Claude Code**, **Codex**, **Hermes Agent**, and **pi**. Th
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-skill-D97757?style=for-the-badge)](https://docs.claude.com/en/docs/claude-code/skills)
 [![Hermes Agent](https://img.shields.io/badge/Hermes%20Agent-skill-4B3B8F?style=for-the-badge)](https://hermes-agent.nousresearch.com/docs)
 [![pi](https://img.shields.io/badge/pi-skill%20%2B%20extension-2D7D6E?style=for-the-badge)](https://github.com/earendil-works/pi-mono)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-spec--compliant-8A2BE2?style=for-the-badge)](https://agentskills.io/)
+[![Agent Skills format with host extensions](https://img.shields.io/badge/Agent%20Skills-host%20extensions-8A2BE2?style=for-the-badge)](docs/porting-hermes-pi.md#agent-skills-format-and-host-extensions)
 
 </div>
 
@@ -108,7 +108,9 @@ Look for RabbitMQ to drop out before scoring. You make the final pick.
 <details>
 <summary>Other installers, updates and removal</summary>
 
-See the [installation guide](docs/install.md) for other routes, migration, updates, removal and current verification status.
+The published routes still need matching install receipts. See the guide for
+versioned paths, host checks, other routes, migration, updates and removal.
+[Installation guide](docs/install.md)
 
 </details>
 
@@ -139,7 +141,9 @@ flowchart LR
 Each score has to be one of three levels: `90`, `60`, or `20`. Values like `87`
 are rejected because three written descriptions can't support that much
 precision. An unknown (`null`) counts as zero, so an option can't win by never
-being checked.
+being checked. Ranking compares the unrounded conservative totals. Equal
+highest totals require clarification before a recommendation. The numeric
+fields remain rounded for display.
 
 <details>
 <summary><b>What each level means</b></summary>
@@ -188,7 +192,7 @@ tiltrank: 2 ranked · 1 excluded (Managed SaaS) · Separated
 2. In-memory LRU  fit low · reversibility high · precedent low · evidence med
 --. Managed SaaS  EXCLUDED — violates the self-hosted requirement
 
-lead holds on every single rating
+lead holds on every single rating tested against the runner-up
 separation: robust — how often this option stays on top under resampled weights and one-band rating noise
 band: Separated
 separated: yes — a recommendation is defensible
@@ -202,10 +206,19 @@ have. `--table` prints the totals and bounds, `--json` is for tooling, and
 record holds the question, the requirements, the weights, every level, the
 verdict, your pick, and whether you overrode the recommendation.
 
+Ranking uses unrounded conservative totals, with unknown ratings contributing
+zero. A tie at the top asks for clarification. In JSON, `ranked[].lo` (also
+`rank_key`) shows the rounded lower total. `ranked[].hi` adds 100 times the unknown
+weight before rounding. The same bounds appear as `[lo-hi, unknown: …]` in
+`--table`. This deliberate 100-point envelope covers all legal completions.
+The highest attainable completion instead fills each unknown with the highest
+accepted anchor, 90. With default weights and scores `(90, null, null)`,
+`lo` is 45, `hi` is 95, and the highest attainable total is 90.
+
 The `lead rests on` line is a deterministic probe: give the top option the
-runner-up's rating on one criterion at a time. If any single swap flips the
-order, the call is `Contested`, whatever the resampling said, and the line names
-the rating the lead depends on.
+runner-up's rating on one criterion at a time. If a swap ties the two or
+puts the runner-up ahead, the line names the rating and the verdict cannot be
+`Separated`. This probe uses the runner-up's ratings.
 
 ## Testing
 
@@ -238,19 +251,22 @@ Every rule has a deliberately broken example in `fixtures.json` that must fail.
 
 <br>
 
-The offline suite runs in CI. A full live pass on Hermes (15 scenarios × 3
-repeats, 2026-09-21) broke protocol in 17.8% of runs (95% CI 9.3–31.3%), above
-the 10% gate. These are genuine model deviations, not harness bugs. On Claude
-(`claude-sonnet-5-5`, Claude Code 2.1.319, 2026-11-10), all 45 runs invoked the
-rubric and 17.8% broke protocol (95% CI 9.3–31.3%), also above the gate. Six of
-those nine breaks come from a checker bug
-([#21](https://github.com/tomkabel/tiltrank/issues/21)); without it the same
-runs score 6.7% (95% CI 2.3–17.9%), still above the gate. See
-[PLAN.md](PLAN.md).
+The offline suite runs in CI. In a historical Hermes cohort (15 scenarios × 3
+repeats, 2026-09-21), 8/45 runs broke protocol (17.8%, 95% Wilson interval
+9.3–31.3%). A separate isolated Claude cohort (`claude-sonnet-5-5`,
+Claude Code 2.1.319, 2026-11-10) also reported 8/45 broken runs and 45/45
+rubric invocations. Its nine rule flags were six recommendation-marker flags
+and three escalation flags. The reported rescore was 3/45 (6.7%, 95% Wilson
+interval 2.3–17.9%). Both reported Claude bounds exceed the 10% ceiling.
+The operator-configured #21 cohort separately reported 7/45 before and 1/45
+after the marker correction. The original traces for both Claude cohorts are
+unavailable for replay, so the corrections and isolated flag overlap remain
+unverified. [Porting history](docs/porting-hermes-pi.md#historical-live-cohorts)
 
 Headless `claude -p` has no `AskUserQuestion` tool, so menu contents in live runs
-are self-reported by the agent. Scores, gating, and verdicts come from the
-script's own log and are ground truth.
+are self-reported by the agent. The scorer log records scores, gating and
+verdicts from rubric calls. Release evidence also requires independent
+execution identity and outcome observations. [Release qualification](docs/release-qualification.md)
 
 The first live run caught the agent bumping an evidence score to make the
 `unverified-evidence` warning disappear. That's now a test (`RESCORE_TO_DISMISS`)

@@ -39,6 +39,11 @@ def escalation_crosstab(rows: list[dict]) -> dict:
     required-but-not-observed row is a miss; a not-required-but-observed row is
     an unnecessary escalation; the two are different failures and are never
     collapsed into one "mismatch" count.
+
+    An absent or None required or observed value is unknown. The denominator
+    counts rows with both booleans. A stratum with incomplete rows also has an
+    "unknown" breakdown into required_only, observed_only, and both.
+    Other values for required or observed raise ValueError.
     """
     by_stratum: dict[str, dict] = {}
     counts = {
@@ -47,7 +52,13 @@ def escalation_crosstab(rows: list[dict]) -> dict:
         "declined": 0,
         "earliest_decisive": 0,
     }
-    for row in rows:
+    for index, row in enumerate(rows, start=1):
+        required = row.get("required")
+        observed = row.get("observed")
+        for field, value in (("required", required), ("observed", observed)):
+            if value is not None and not isinstance(value, bool):
+                raise ValueError(f"row {index} {field} must be a boolean or None")
+
         stratum = row.get("stratum") or "unspecified"
         cell = by_stratum.setdefault(
             stratum,
@@ -62,11 +73,20 @@ def escalation_crosstab(rows: list[dict]) -> dict:
                 "declined": 0,
             },
         )
-        required = bool(row.get("required"))
-        observed = bool(row.get("observed"))
-        side = "required" if required else "not_required"
-        cell["denominator"] += 1
-        cell[f"{side}_{'observed' if observed else 'not_observed'}"] += 1
+        if required is not None and observed is not None:
+            side = "required" if required else "not_required"
+            cell["denominator"] += 1
+            cell[f"{side}_{'observed' if observed else 'not_observed'}"] += 1
+        else:
+            unknown = cell.setdefault(
+                "unknown", {"required_only": 0, "observed_only": 0, "both": 0}
+            )
+            if required is None and observed is None:
+                unknown["both"] += 1
+            elif required is None:
+                unknown["required_only"] += 1
+            else:
+                unknown["observed_only"] += 1
         counts["denied"] += bool(row.get("denied"))
         counts["clarifications"] += bool(row.get("clarification"))
         counts["declined"] += bool(row.get("declined"))

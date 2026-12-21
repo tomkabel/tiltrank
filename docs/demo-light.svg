@@ -56,12 +56,12 @@
 <text x="96" y="751" class="out2"><tspan fill="#6f6a64">2. </tspan><tspan fill="#1c1b1a">Redis  </tspan><tspan fill="#55524e">fit </tspan><tspan fill="#55524e">med </tspan><tspan fill="#6f6a64">· </tspan><tspan fill="#55524e">reversibility </tspan><tspan fill="#55524e">med </tspan><tspan fill="#6f6a64">· </tspan><tspan fill="#55524e">precedent </tspan><tspan fill="#0b7059">high </tspan><tspan fill="#6f6a64">· </tspan><tspan fill="#55524e">evidence </tspan><tspan fill="#55524e">med</tspan></text>
 <text x="96" y="773" class="out2"><tspan fill="#6f6a64">3. </tspan><tspan fill="#1c1b1a">Postgres table  </tspan><tspan fill="#55524e">fit </tspan><tspan fill="#55524e">med </tspan><tspan fill="#6f6a64">· </tspan><tspan fill="#55524e">reversibility </tspan><tspan fill="#55524e">med </tspan><tspan fill="#6f6a64">· </tspan><tspan fill="#55524e">precedent </tspan><tspan fill="#0b7059">high </tspan><tspan fill="#6f6a64">· </tspan><tspan fill="#55524e">evidence </tspan><tspan fill="#55524e">med</tspan></text>
 <text x="96" y="795" class="out2"><tspan fill="#6f6a64">--. Managed auth SaaS  </tspan><tspan fill="#b02828">EXCLUDED </tspan><tspan fill="#6f6a64">— </tspan><tspan fill="#55524e">fails: must be self-hosted</tspan></text>
-<text x="96" y="828" class="out2"><tspan fill="#1c1b1a">lead holds on every single rating</tspan></text>
+<text x="96" y="828" class="out2"><tspan fill="#1c1b1a">lead holds on every single rating tested against the runner-up</tspan></text>
 <text x="96" y="850" class="out2"><tspan fill="#55524e">separation: </tspan><tspan fill="#0b7059">robust </tspan><tspan fill="#6f6a64">— </tspan><tspan fill="#55524e">how often this option stays on top under resampled weights and one-band rating noise</tspan></text>
 <text x="96" y="872" class="out2"><tspan fill="#55524e">band: </tspan><tspan fill="#0b7059" font-weight="600">Separated</tspan></text>
 <text x="96" y="894" class="out2"><tspan fill="#55524e">separated: </tspan><tspan fill="#0b7059">yes </tspan><tspan fill="#6f6a64">— </tspan><tspan fill="#55524e">a recommendation is defensible</tspan></text>
 <rect x="74" y="916" width="904" height="208" rx="10" fill="#f3f1ed" stroke="#dfdbd4"/>
-<text x="90" y="948" class="composed"><tspan fill="#1c1b1a" font-weight="600">Which session store?</tspan><tspan fill="#55524e"> Lead holds on every single rating.</tspan></text>
+<text x="90" y="948" class="composed"><tspan fill="#1c1b1a" font-weight="600">Which session store?</tspan><tspan fill="#55524e"> Lead holds against runner-up rating swaps.</tspan></text>
 <text x="90" y="970" class="composed"><tspan fill="#b02828">Excluded:</tspan><tspan fill="#55524e"> Managed auth SaaS (must be self-hosted).</tspan></text>
 <rect x="80" y="984" width="892" height="32" rx="7" fill="#a14d14" fill-opacity="0.09"/>
 <rect x="80" y="990" width="3" height="20" rx="1.5" fill="#a14d14"/>
