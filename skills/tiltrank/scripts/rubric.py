@@ -45,6 +45,7 @@ import sys
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
@@ -231,11 +232,10 @@ def resolve_log_path(raw: str | Path) -> Path:
 
 @dataclass(frozen=True)
 class Score:
-    """Conservative bound, point estimate, and optimistic bound.
+    """Rounded conservative bound, point estimate, and uncertainty envelope.
 
-    `lo` is the ranking key: unknown criteria contribute nothing. `point`
-    renormalises over the known criteria and exists only for display — it is the
-    optimistic reading and must never decide an order.
+    Ranking compares the unrounded lower totals. `point` renormalises over
+    known criteria. `hi` lets each unknown contribute up to 100.
     """
 
     point: float
@@ -268,12 +268,12 @@ class Verdict:
     reasons: list[str] = field(default_factory=list)
     findings: list[dict[str, str]] = field(default_factory=list)
     # Criteria on which the lead rests: substituting the runner-up's rating for
-    # the top option's on any one of them flips the order. Empty = lead holds.
+    # the top option's on any one of them ends its strict lead.
     rests_on: list[str] = field(default_factory=list)
     # Validated anchor levels per ranked label, for the number-free table.
     levels: dict[str, dict[str, float | None]] = field(default_factory=dict)
     # Undetermined: nothing the user stated separates the survivors, or a hard
-    # constraint is unknown for one of them. No order, no recommendation.
+    # constraint is unknown for one of them, or the highest lower totals tie.
     undetermined: bool = False
     missing: list[str] = field(default_factory=list)
     requirements: list[dict] = field(default_factory=list)
@@ -362,15 +362,21 @@ def _bounds(
     return lo, point, lo + unknown_weight * 100.0
 
 
+def _conservative_total(
+    clean: Mapping[str, float | None], weights: Mapping[str, Fraction]
+) -> Fraction:
+    # Validated ratings are integer anchors. Decimal weights retain exact ties.
+    return sum((int(clean[k] or 0) * w for k, w in weights.items()), Fraction(0))
+
+
 def score_choice(
     sub_scores: Mapping[str, object],
     weights: Mapping[str, float] | None = None,
 ) -> Score:
     """Weighted total from per-criterion sub-scores (an anchor level each, or None).
 
-    An unknown sub-score is not imputed. It contributes 0 to `lo` — the ranking
-    key — and its full weight to `hi`, so an option resting on something never
-    established has to win on what is actually known.
+    An unknown sub-score contributes 0 to the lower total used for ranking
+    and up to 100 times its weight to the reported envelope.
     """
     w = _validate_weights(weights if weights is not None else DEFAULT_WEIGHTS)
     clean = _clean_sub_scores(sub_scores, w)
@@ -446,10 +452,8 @@ def _stability(
                     v = float(LEVELS[min(max(i, 0), len(LEVELS) - 1)])
                 jittered[k] = v
             drawn.append((label, jittered))
-        # Same total order as _sort_ranked: lo, point, then the componentwise
-        # dominance of this draw's vectors, and only then the label. Without
-        # the dominance step a tied draw went to whichever label sorted last,
-        # even when the other option dominated it.
+        # Keep the established draw order for this simulation diagnostic.
+        # The fixed-score verdict handles a top tie separately.
         dominance = _dominance_net(drawn, pw)
         best_label, best_key = None, None
         for label, jittered in drawn:
@@ -633,24 +637,24 @@ def _validate_constraints(
     return out
 
 
-def _rating_voi(
+def _signed_probe_score_change(
     top: tuple[str, dict[str, float | None]],
     second: tuple[str, dict[str, float | None]],
     w: Mapping[str, float],
     criterion: str,
 ) -> float:
-    """Equation 6.9 with a uniform prior over the three anchor observations."""
+    """Mean best lower total across substitutions minus the current best."""
     _, top_clean = top
     _, second_clean = second
-    second_lo, second_point, _ = _bounds(second_clean, w)
+    second_lo, _, _ = _bounds(second_clean, w)
     current = max(_bounds(top_clean, w)[0], second_lo)
     expected = 0.0
     for level in LEVELS:
         observed = dict(top_clean)
         observed[criterion] = float(level)
-        top_lo, top_point, _ = _bounds(observed, w)
-        expected += max((top_lo, top_point), (second_lo, second_point))[0]
-    return expected / 3 - current
+        top_lo, _, _ = _bounds(observed, w)
+        expected += max(top_lo, second_lo)
+    return expected / len(LEVELS) - current
 
 
 def _single_rating_probe(
@@ -658,7 +662,7 @@ def _single_rating_probe(
     second: tuple[str, dict[str, float | None]],
     w: Mapping[str, float],
 ) -> list[str]:
-    """Criteria where giving the top option the runner-up's rating flips the order.
+    """Criteria where substituting the runner-up's rating ends the strict lead.
 
     The resampling in `_stability` flips each rating independently, so it
     cannot see a *systematic* error: one option mis-scored on one criterion.
@@ -667,18 +671,17 @@ def _single_rating_probe(
     """
     _, top_clean = top
     _, second_clean = second
-    lo2, point2, _ = _bounds(second_clean, w)
+    exact_weights = {k: Fraction(str(weight)) for k, weight in w.items()}
+    second_total = _conservative_total(second_clean, exact_weights)
     flips: list[str] = []
     for k in sorted(w):
         probe = dict(top_clean)
         probe[k] = second_clean[k]
-        lo1, point1, _ = _bounds(probe, w)
-        # Label-independent: a tie after the swap no longer holds the lead, so
-        # whether this criterion "rests on" the top rating must not depend on
-        # which display name sorts later (audit M1).
-        if (lo1, point1) <= (lo2, point2):
+        if _conservative_total(probe, exact_weights) <= second_total:
             flips.append(k)
-    return sorted(flips, key=lambda k: (-_rating_voi(top, second, w, k), k))
+    return sorted(
+        flips, key=lambda k: (-_signed_probe_score_change(top, second, w, k), k)
+    )
 
 
 def _componentwise_dominates(
@@ -710,7 +713,7 @@ def _dominance_net(
     cleaned: Sequence[tuple[str, dict[str, float | None]]],
     w: Mapping[str, float],
 ) -> dict[str, int]:
-    """Net dominance count per label, used to break exact utility ties.
+    """Net dominance count per label, used to order tied rows for display.
 
     A dominator scores +1 for each option it beats componentwise, a dominated
     option -1. Inserted before the label in the sort key so a dominated option
@@ -728,21 +731,6 @@ def _dominance_net(
                 net[label_b] += 1
                 net[label_a] -= 1
     return net
-
-
-def _sort_ranked(ranked: list[Ranked], dominance: Mapping[str, int]) -> None:
-    """Sort by conservative bound, point, dominance, then label (descending)."""
-
-    def key(item: Ranked) -> tuple[float, float, int, str]:
-        assert item.score is not None
-        return (
-            item.score.lo,
-            item.score.point,
-            dominance.get(item.label, 0),
-            item.label,
-        )
-
-    ranked.sort(key=key, reverse=True)
 
 
 def pareto_dominance(
@@ -854,10 +842,8 @@ def rank_choices(
     precedent, so it never enters the ranking — it is reported separately.
 
     `Undetermined` is computed, not declared: when a survivor's hard constraint
-    is unknown, or when `fit_to_constraints` is tied across survivors so only
-    the generic priors would order them, there is no ranking and no
-    recommendation. The only way past it is a requirement, and the eval checks
-    every requirement against the transcript.
+    is unknown, `fit_to_constraints` is tied across survivors, or the highest
+    conservative totals tie, there is no recommendation.
     """
     w = _validate_weights(weights if weights is not None else DEFAULT_WEIGHTS)
     reqs = _validate_requirements(requirements)
@@ -999,34 +985,53 @@ def rank_choices(
     # "fit 90 vs null" is the same unsupported spread as "90 vs 60".
     if len(ranked) > 1 and "fit_to_constraints" in w and (len(fits) == 1 or not needed):
         verdict.missing.append("no stated requirement separates these options")
+    exact_weights = {k: Fraction(str(weight)) for k, weight in w.items()}
+    totals = {
+        label: _conservative_total(clean, exact_weights) for label, clean in cleaned
+    }
+    dominance = _dominance_net(cleaned, w)
     if verdict.missing:
         # Still apply dominance order, but keep the pre-existing display order
         # otherwise: an undetermined verdict has no ranking, and a stable
         # dominance-only pass only moves a dominator above what it dominates.
-        dominance = _dominance_net(cleaned, w)
         verdict.ranked.sort(key=lambda r: dominance.get(r.label, 0), reverse=True)
+    else:
+        criteria = sorted(w)
+
+        def display_key(
+            row: Ranked,
+        ) -> tuple[Fraction, int, float, tuple[float, ...], str]:
+            assert row.score is not None
+            # Select the same runner-up ratings even when tied rows are renamed.
+            profile = tuple(verdict.levels[row.label][k] or 0 for k in criteria)
+            return (
+                totals[row.label],
+                dominance[row.label],
+                row.score.point,
+                profile,
+                row.label,
+            )
+
+        ranked.sort(key=display_key, reverse=True)
+        highest = totals[ranked[0].label]
+        tied = sorted(row.label for row in ranked if totals[row.label] == highest)
+        if len(tied) > 1:
+            verdict.missing.append(
+                f"equal conservative totals for {', '.join(tied)}. Clarify which trade-off matters."
+            )
+
+    if verdict.missing:
         verdict.undetermined = True
         verdict.band = "Undetermined"
         verdict.reasons = ["missing-context"]
         return verdict
 
-    # Rank on the conservative bound. `point` only breaks ties, and only for a
-    # stable display order — it must never decide which option is recommended.
-    # `dominance` breaks an exact utility tie label-independently: a Pareto
-    # dominator is placed above the option it dominates even when the strict
-    # gain is only on zero-weight criteria. The label remains the final,
-    # deterministic tie-break.
-    dominance = _dominance_net(cleaned, w)
-    _sort_ranked(ranked, dominance)
-
     top = ranked[0]
-    assert top.score is not None
     verdict.stability, verdict.separated = _measured_stability(cleaned, w, top.label)
     if len(ranked) > 1:
-        by_label = dict(cleaned)
         verdict.rests_on = _single_rating_probe(
-            (top.label, by_label[top.label]),
-            (ranked[1].label, by_label[ranked[1].label]),
+            (top.label, verdict.levels[top.label]),
+            (ranked[1].label, verdict.levels[ranked[1].label]),
             w,
         )
         if verdict.rests_on:
@@ -1041,13 +1046,11 @@ def rank_choices(
     # Judged on `lo`, like the ranking: an option whose strength is mostly
     # unknown criteria is not a strong option. And judged whatever the field
     # size — being the only feasible option does not make an option good.
-    weak = top.score.lo < WEAK_FIELD_TOTAL
+    weak = totals[top.label] < WEAK_FIELD_TOTAL
     if len(ranked) == 1:
         verdict.band = "Only feasible option"
     else:
-        second = ranked[1].score
-        assert second is not None
-        verdict.gap = round(top.score.lo - second.lo, 1)
+        verdict.gap = float(round(totals[top.label] - totals[ranked[1].label], 1))
         if weak:
             verdict.band = "Weak field"
         elif verdict.separated:
@@ -1117,7 +1120,7 @@ def _rests_line(verdict: Verdict) -> str | None:
         return None
     if verdict.rests_on:
         return f"lead rests on: {', '.join(verdict.rests_on)} of {verdict.recommended.label}"
-    return "lead holds on every single rating"
+    return "lead holds on every single rating tested against the runner-up"
 
 
 def _footer(verdict: Verdict) -> list[str]:
@@ -1188,8 +1191,9 @@ def format_table(verdict: Verdict) -> str:
             "" if s.certain else f"  [{s.lo}-{s.hi}, unknown: {', '.join(s.unknown)}]"
         )
         ev = "unverified" if r.evidence is None else f"evidence {r.evidence:g}"
+        pos = "-" if verdict.undetermined else f"{i}."
         lines.append(
-            f"{i}. {r.label}  score {s.lo:g}{bounds}  ({ev}){('  — ' + r.note) if r.note else ''}"
+            f"{pos} {r.label}  score {s.lo:g}{bounds}  ({ev}){('  — ' + r.note) if r.note else ''}"
         )
     for r in verdict.excluded:
         lines.append(

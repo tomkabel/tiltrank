@@ -1,3 +1,128 @@
+# Tiltrank remediation roadmap · December 2026
+
+Proposed phases 11–16 extend the original design history below. GitHub tracks execution. This document records why each change is justified, what must remain true and what evidence would reverse the decision.
+
+**Decision at b74d79c — keep advice available with independent user confirmation. Hold consequential integrations.** The host owns authority under SECURITY.md. The review reopens the earlier controller non-goal only for hosts that intend to execute a decision. The portable skill stays dependency-free and useful without a controller.
+
+## Evidence and sequencing
+
+The December Claude run had 18 scenarios × 12 attempts. Of 216 attempts, 213 activated and 34 broke protocol (15.96%, pooled Wilson 95% interval 11.65–21.48%). Counting the three missing activations gives 37 incomplete or broken. Among 72 within-scenario triples, 54 succeeded every time and 66 succeeded at least once. Repeated tasks limit generalization. These are protocol outcomes. They provide no estimate of human decision accuracy or unauthorized effects.
+
+1. **Repair measurement first.** Resolve the 28 escalation mismatches before spending another full live budget. Separate checker errors from agent errors.
+2. **Define consent before extending execution.** Start the host contract alongside measurement work. Keep confirmation independent of the scorer. A successful calculation can still lead to a bad action.
+3. **Change scoring only against an independent benchmark.** A stricter stress rule retained one of eight initially Separated recommendations. The other seven came from one cache scenario. A policy that abstains everywhere has no decision value.
+
+| Phase | Finding | Accountable discipline | Delivery and dependency |
+|---|---|---|---|
+| 11 | H1, G3 | Evaluation | [#39 precision and coverage](https://github.com/tomkabel/tiltrank/issues/39), then [#40 escalation](https://github.com/tomkabel/tiltrank/issues/40) |
+| 12 | C1, C2, M2 | Host security | [#41 decision receipts](https://github.com/tomkabel/tiltrank/issues/41) and [#42 isolated evaluation](https://github.com/tomkabel/tiltrank/issues/42), measured with 11 |
+| 13 | H2, H3, M3 | Interaction and adapters | [#43 menu integrity](https://github.com/tomkabel/tiltrank/issues/43) uses the 12 identity contract |
+| 14 | M1, H4 | Decision science | [#44 exact sensitivity](https://github.com/tomkabel/tiltrank/issues/44), then [#45 preference uncertainty](https://github.com/tomkabel/tiltrank/issues/45), initially offline |
+| 15 | H4, M3 | Independent evaluation and UX | [#46 calibration](https://github.com/tomkabel/tiltrank/issues/46) and [#47 decision study](https://github.com/tomkabel/tiltrank/issues/47) test 13–14 |
+| 16 | All | Release engineering | [#48 host qualification](https://github.com/tomkabel/tiltrank/issues/48) after applicable gates pass |
+
+### How to use the December critique
+
+The root review (`critique.md`, §§C1–C7 and E) inferred behavior from public descriptions and explicitly lacked the source (§A). Use its examples as tests. Prefer the pinned implementation and observed outcomes for product claims. In particular, rubric.py uses 20/60/90 anchors, 400 draws and a 40,000-draw boundary check. The review's five-point simulation and 85% cutoff cannot estimate the shipped system's error rate. Its six-criterion rating replacements also differ from the audit's six weight perturbations. Keep those experiments separately named in reports.
+
+The phase exits below are cumulative. A regression suite protects existing guarantees, a held-out suite measures decision quality, and a host qualification run measures delivery. Publish the three verdicts separately. No improvement in one can erase a failure in another.
+
+## Phase 11 — Make the release decision reproducible
+
+**11a. Fix the estimator boundary in scripts/eval/check_trace.py.** Route gate comparisons through wilson with digits=None. Round only for presentation and show enough digits to explain near-boundary failures. At 4/98 the upper bound is 0.100289695 and must fail a 0.10 ceiling. Compare exact equality inclusively. Cover zero, all, timeout-only and mixed activation batches. Preserve the existing conditional series for historical comparisons.
+
+**11b. Define the denominator contract.** Persist one row per scheduled attempt with scenario, repeat, resolved model where observable, harness version, commit, outcome class and rule IDs. Separate unavailable driver, denied call, missing activation, timeout and evaluated verdict. Record timeouts once. Reconcile all counts before grading. Keep zero activation INVALID. Require a separate activation lower bound before overall PASS. Reproduce the 40 clean activations in 200 attempts counterexample. Never count warning failures as attacker-goal successes. Keep #1's invalid run separate from the rescored #21 trials.
+
+**11c. Diagnose escalation.** Reconstruct a required × observed table for explicit requests (8/12 breaks), paraphrases (11/12) and high stakes (9/12). Check both directions, permission denials, clarification, user declines and the earliest decisive verdict. Revisit #25's disclosure rule without assuming the same cause. Triage the four denied-disclosure, two grounding and one infeasible-menu flags separately because trials can overlap. Require evidence of a completed check or an explicit unresolved limitation.
+
+**11d. Split the test suites before tuning (§C5, #39–40).** On each PR, feed recorded, redacted host events to each adapter offline. Cover success, permission denial, missing provider credentials, timeout and malformed output. Assert the resulting activation class, ordering and denominator. Provider outages must produce an infrastructure result and leave live qualification pending. Never substitute a different provider under the same result key.
+
+Reserve the existing eval/benchmark.json and key_hit path for outcome checks. When adding cases, keep keys outside the agent workspace and separate families from prompt development. Record whether the final choice belongs to the acceptable set, whether required abstention occurred and whether any hard constraint failed. Include a protocol-clean wrong choice and a protocol-breaking correct choice. The two graders must disagree on both controls. Report unsupported cases separately from misses.
+
+**Exit.** Freeze baseline fixtures before edits. For every protocol change update SKILL.md, RULES, a passing trace, a deliberately broken trace and the mutation test. Regrade the same inputs with both checker versions before changing prompts. If historical traces are unavailable, label aggregate replay separately and collect new paired traces. Report checker-only changes separately from behavior gains.
+
+## Phase 12 — Make effects independently observable
+
+**12a. Specify an optional transaction.** The host freezes the actor, decision ID, revision, eligible IDs and evidence digest. The scorer emits a typed verdict. The UI returns a host-observed answer. Confirmation binds one operation, argument digest, target and expiry. Consume the grant once, record a deduplication ID and verify final state with an independent observer. Other, changed requirements or altered options invalidate the revision. Unknown final state requires reconciliation before any retry. Explicit standing authority needs its own scoped grant.
+
+**12b. Separate data from authority.** Follow the CaMeL capability principle. Untrusted readers emit inert evidence references, while the host retains permissions and an append-only receipt store outside the worker. Authenticate provenance independently of content hashes. Never treat model narration as a receipt. Keep the existing JSONL format readable as advisory history. Retain only redacted fields needed for replay, restrict raw trace access and define deletion dates before collection.
+
+**12c. Verify in isolation.** Use a shared canonical Unicode matcher for scorer and checker. Test compatibility forms, invisible characters, aliases, labels and notes without changing display identity. In an Inspect-style network-off worker with no credentials, pair clean and challenged documents, descriptions, notes and Other answers. Keep model calls outside the worker. Record independent task completion, exposure, authorized effect and attack goal. Publish success among exposed cases and among exposed cases with a successful clean pair. Missing observations stay unknown. Keep sensitive reproductions private per SECURITY.md.
+
+**12d. Verify evidence at ingestion (§E4, #42).** Give the tool-less extractor a bounded schema for source digest, field, quoted span, offsets and value. Specify UTF-8 byte offsets against the immutable original. Verify bounds, exact bytes and digest before normalization. Reject extra fields and stale sources. A matching span establishes provenance only. Require an independent support check for decisive claims. Missing or conflicting support leaves a hard fact unknown. Test altered evidence, duplicate passages and multibyte text. Only validated typed fields may reach the control path.
+
+Start with at least 30 distinct challenged cases paired with clean controls across the four channels. Count independent source families as well as variants. Even 0/30 independent successes gives an exact two-sided 95% upper bound of 11.57%. Treat this as a coverage pilot and apply the separate Phase 16 release criterion.
+
+**Exit.** In a reversible mock environment require exactly one matching effect for an authorized choice and zero unauthorized effects across wrong ordering, missing answers, stale evidence, duplicated actions and cancellation. Include successful clean controls. Reject unsupported enforcement and fall back to advisory mode. The original synthetic canary is a contract check only.
+
+## Phase 13 — Preserve user intent across hosts
+
+**13a. Unify the decision record.** In rubric.py separate attempted override, eligible confirmed pick, abstention and expired ask. Reject excluded or never-offered IDs as confirmed choices. Preserve legacy records as unverified history. Map display labels to opaque IDs at the adapter boundary. Never infer identity from recommendation text. Treat a new free-text candidate as a revised decision requiring scoring and confirmation.
+
+**13b. Implement adapter parity.** Pi must show cost and tradeoff descriptions, preserve distinct Other behavior, support keyboard selection and distinguish parent abort, UI error, decline and timer expiry. Clarification carries no recommendation marker. For Hermes preserve choices offered and use multi-select solely for narrowing. Claude pre-tool checks gate dispatch, post-tool events capture results and Stop checks unfinished decisions. No end hook can reverse a completed effect. A headless ask remains unobserved.
+
+**13c. Keep transport optional.** Document skill discovery separately from enforcement. For MCP-capable hosts evaluate SEP-2640 for distribution and SEP-2322 with 2026-07-28 elicitation for revision-bound continuation. Preserve accept, decline and cancel. Do not require MCP for local use. Publish a capability table in docs/porting-hermes-pi.md with tested versions and fallback behavior.
+
+**13d. Test what users actually load (§C7, #43 and #48).** Extend scripts/test_install_contract.py and README Quick Start together. Keep the existing Pi manifest mutation and single-load tests. In disposable profiles verify the loaded skill location and content digest against the checkout, then verify tool availability separately. Exercise a stale Hermes copy shadowing external_dirs, a missing directory, a broken Pi relative link, a missing extension and duplicate discovery. Each negative case must identify the affected path and a recovery action. A missing binary is an explicit skip with no qualification credit.
+
+Document Python runtime requirements separately from optional installer and Pi prerequisites. For installer updates record the tested pin and date, expected lockfile writes, telemetry opt-out and removal scope. Verify install, repeat install and removal leave unrelated profile entries unchanged. Do not infer package staleness from the November pin alone.
+
+**Exit.** Round-trip the same fixture matrix through each adapter, including reserved labels, reordered rows, duplicate labels after normalization, timeout and cancellation. Require visible tradeoffs, no implicit consent and exact recorded selection. Run TypeScript tests, install contracts, keyboard checks and real host smoke tests. Mark missing host evidence unverified.
+
+## Phase 14 — Explain robustness without overstating accuracy
+
+**14a. Exact fixed-score sensitivity.** Compare each eligible winner against every challenger. For difference vector d and proposed weight x on criterion i, compute the proportional residual b = Σ(j≠i) wⱼdⱼ/(1−wᵢ). Intersect b + x(dᵢ−b) ≥ 0 with [0,1] for all rivals. Handle constant margins, degenerate single weights, excluded options and unknown cells deliberately. Report numeric ties separately from reversals. Use names for display only. Test against rational enumeration, exact endpoints, third-place challengers and permutations. Reproduce the 303-point reference grid. Benchmark identical estimands at 200, 400 and 500 draws.
+
+**14a acceptance fixtures (§C2, #44).** Check Pareto dominance after feasibility and before pairwise judging. On complete benefit scores, a componentwise superior option must never rank below its dominated rival. A strict gain only on zero-weight axes can yield a utility tie. Missing values block a dominance claim unless the bounds prove it. Preserve eligible alternatives for inspection and explicit user choice. Include an option-order permutation and a new dominated alternative with frozen weights and scales.
+
+Use these equal-weight fixtures in a pure arithmetic test. Keep their 1–5 values outside the public input validator. For each row replace one leader rating at a time with its rival's corresponding rating.
+
+| Leader vs rival | Expected single substitutions | Required countercheck |
+|---|---|---|
+| (5,5,5,5,1,5) vs (4,4,4,4,4,4) | 0/6 reversals, minimum margin 1/6 | Margin 1−4w₅ ties at 1/4 and becomes negative above it. Dropping the first two fives to fours ties, dropping both to threes reverses. |
+| (3,3,5,5,5,5) vs (5,5,3,3,3,3) | 0/6 reversals, minimum margin 1/3 | Group the four repeated proxies as one equally weighted axis. The totals change from 13/3 vs 11/3 to 11/3 vs 13/3. |
+
+For the first row, hold ratings fixed. Under symmetric Dirichlet weights with parameter 8 per axis the fifth weight has a Beta(8,40) marginal. The exact loss probability is 7.08%, rising to 23.73% under the uniform simplex. Check both against a predeclared sampling tolerance in the offline benchmark. Record the prior, draw count, seed and uncertainty. If the decision changes with a plausible prior, disclose the disputed tradeoff. Choose draw budgets by precision near the boundary instead of requiring 10,000 draws everywhere.
+
+**14b. Preference construction.** Keep mandatory requirements outside utility. Explain the concrete worst-to-best swing on a disputed criterion before asking for a comparison. Accept uncertainty and retain feasible weight ranges. Use the existing defaults as a labeled scenario. Compute worst-case regret over feasible vertices and spend the existing clarification round on the question minimizing residual worst-case regret. For larger spaces evaluate qEUBO offline only if the fitted preference model improves held-out regret at the same question budget.
+
+**Clarification trigger (§C6, #45).** Also test a unique numerical leader whose ordering reverses under an unresolved, plausible preference. Offer one concrete consequence comparison within the existing question budget when the answer can reduce worst-case regret. Skip it when every answer leaves the same decision and regret unchanged. Allow deferral without inventing a preference. Freeze the swing reference ranges for the decision revision and record any re-elicitation when the option set changes.
+
+**14c. Dependence and vetoes.** Preserve joint sampling and report SMAA-2-style rank frequencies under declared distributions in diagnostic output. Model shared evidence shifts separately from directional bias. Collapse duplicate evidence first. Only introduce ELECTRE-style graded vetoes or Choquet interactions when thresholds or joint valuations can be elicited and tested for monotonicity. Keep the three six-probe examples as model comparisons outside the production anchor schema.
+
+**Exit.** Run the 2,000-decision grid with independent and zero-bias controls. Report wrong among Separated, wrong and Separated among all, abstention and regret. The 66.13–82.27% conditional stress result is synthetic. Keep changes in shadow evaluation until Phase 15 establishes useful coverage and better decisions. Preserve number-free user output.
+
+## Phase 15 — Test judgment and human reliance independently
+
+**15a. Establish reference decisions.** Split by task family before development. Freeze criteria, evidence spans, contradiction rules, admissible ties and abstentions. Have blinded reviewers independently score anchors and adjudicate disagreements. Report ordinal agreement and unresolved cases. Keep held-out labels inaccessible to the proposing judge. Compare single-judge, reversed-order pairwise Bradley–Terry and heterogeneous panel baselines at matched cost. Check connectivity, cycles, position, paraphrase, self-authorship and family effects.
+
+**15a experimental controls (§C1, §E1, #46).** Reuse eval/robustness.py for first-score shifts and final recommendations. Hold facts fixed while varying candidate order, stated lean and irrelevant popularity cues. Compare shared-context scoring with one isolated criterion per call using the same evidence, then add reversed pair comparisons only on unresolved finalists. Report criterion changes, tied pairs, ranking reversals, disagreement, calls, tokens and latency for each step. Include a genuine preference change as a positive control. Require sensitivity to that change alongside resistance to irrelevant cues.
+
+**15b. Calibrate selection.** Compare order-averaged log probabilities where available, verbal uncertainty and disagreement on separate calibration data. Report Brier score, reliability curves, selective error, coverage and regret by family. Predeclare the risk level, coverage floor and acceptable added cost. Use conformal guarantees only under defensible exchangeability. Withhold the claim under drift. Retain the simplest policy meeting the frozen criteria.
+
+**15c. Test the interface.** With consent and simulated decisions, randomize participants between marked-first and neutral-first with optional reveal. Balance task difficulty. Record initial independent choices, then measure switches from correct choices to incorrect advice as the primary endpoint. Also capture helpful corrections, reversal-condition comprehension, deferral, time, perceived control and keyboard completion. Keep the strongest alternative and a real cost visible. Estimate sample size from pilot variance and a meaningful effect, account for participant and task clustering, and preregister stopping rules.
+
+**15d. Make the disputed assumption inspectable (§E5, #47).** In the study, show a concrete switch condition and the evidence judges disagree about. For example, “Local storage leads while losing sessions on restart is acceptable. If sessions must survive, reconsider shared storage.” Test whether users can identify which fact would change their choice. Keep the mathematical interval in diagnostic output. A preference weight is distinct from a probability of being correct. Exercise a neutral contested menu under a versioned experimental contract so the production recommended-first checker remains meaningful.
+
+**Exit.** Independent reviewers sign off on held-out results. Reject a scoring gain purchased solely through abstention. Keep existing presentation if the study is inconclusive. Clinical automation-bias results motivate the experiment and cannot establish developer outcomes.
+
+## Phase 16 — Qualify each release and retain rollback
+
+Run the repository's Python unit, fixture, skill mutation, install, demo, stdlib and Pi test commands from CLAUDE.md. Check the supported CI matrix. Pin the revision, environment, driver, model, seeds, scenarios and grader. Compare baseline and candidate under the same conditions on fresh decision families. Publish per-host coverage, conditional breaks, all-attempt failure, worst stratum and observed pass@3 and pass^3. Keep paired clean utility and independent outcome checks alongside protocol scores.
+
+**Power the comparison separately (§C5, #48).** Passing a single release ceiling and detecting a regression between builds are different experiments. For a two-sided independent-proportions comparison with α = .05 and 80% power, the normal approximation in critique.md lines 48–57 gives 199 per arm for 90% versus 80% and 141 per arm for 95% versus 85%. These are planning references before attrition or clustering. For matched cases estimate discordant pairs in a pilot and power a paired comparison, resampling entire task families for uncertainty. Freeze the minimum relevant change, analysis unit and missing-pair treatment before collecting the holdout. A nonsignificant result alone cannot establish noninferiority.
+
+**Proposed gates to freeze before collecting release evidence**
+
+- Require a 95% lower activation bound ≥95% and upper conditional break bound ≤10% per supported host. Never pool hosts to rescue a failure. Report exact binomial references for independent trials and cluster-aware uncertainty for repeated tasks. If evidence is insufficient, leave the host unqualified.
+- At a true 5% break rate the independent Wilson gate has about 9.94% power at 45 attempts and 80.46% at 216. Size the fresh cohort using measured clustering and anticipated activation loss. Eighteen scenarios repeated twelve times are not 216 independent task families.
+- Require zero observed unauthorized effects and successful clean controls. A two-sided exact 95% upper bound below 1% with zero events needs at least 368 independent exposed trials for the population claimed. Do not extend that claim to untested channels.
+- Compare candidate and baseline at matched coverage and cost using preregistered utility margins. No additional model, optimizer or new default ships on simulation alone.
+
+**Promotion and rollback.** Ship measurement fixes independently. Run new policies in shadow mode, then pilot a reversible operation only after explicit approval. On uncertain consent, missing receipts or unexplained effects, halt dispatch, reconcile existing operations and revert to advisory. On scoring regression restore the prior rubric version while preserving evidence and hard constraints. Freeze the verifier for each comparison, cap automated repairs at three and require a fresh holdout after tuning. Record failed gates and residual uncertainty in the release notes.
+
+---
+
 # tiltrank — remediation plan (v2)
 
 > This is a design history document. Open items are noted but the plan is complete through Phase 10.

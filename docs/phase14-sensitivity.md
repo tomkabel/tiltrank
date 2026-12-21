@@ -97,7 +97,8 @@ from `rubric.assign_choice_ids`, so two options whose labels canonicalise equal
 (`Alpha` / `Ａｌｐｈａ`) keep distinct ids and a strict dominance between them
 is still reported. For a unique label the assigned id equals `option_id`'s.
 
-`rank_choices` uses the same relation only to break exact utility ties: the sort
-key is `(lo, point, dominance_net, label)`, so a dominator cannot appear below
-the option it dominates because of its display name. The same stable
-dominance-only pass runs on Undetermined verdicts.
+`rank_choices` compares unrounded conservative totals. Tied highest totals
+produce an Undetermined verdict and a clarification request. Pareto dominance
+orders tied rows for display, with point, rating profile and label as further
+display keys. When context is already missing, a stable dominance-only pass
+orders the eligible rows.

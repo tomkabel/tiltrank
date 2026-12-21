@@ -430,7 +430,7 @@ def build(t: dict) -> str:
             inner,
             [
                 ("Which session store?", "text", True),
-                (" Lead holds on every single rating.", "dim", False),
+                (" Lead holds against runner-up rating swaps.", "dim", False),
             ],
             [
                 ("Excluded:", "bad", False),

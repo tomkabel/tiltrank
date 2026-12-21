@@ -2,9 +2,40 @@
 
 Choose one route per agent. Check `python3 --version` for Python 3.10 or later in the agent's shell. The scorer uses the standard library. Each interactive agent needs its own working installation. Use Git for repository installs. Use a POSIX shell on Linux or macOS, or the same environment inside WSL. **Native Windows qualification: pending.** In PowerShell, check `python3 --version` and `git --version`. Use the single-line native install and list commands below when those executables and the agent are on PATH. For Bash examples, open a WSL shell with those tools installed inside WSL. The PowerShell trial below uses native tools.
 
-Inspect the [skill and scripts](../skills/tiltrank/) and [Pi extension](../extensions/tiltrank.ts) before use. These commands follow upstream changes. For a fixed version, append `@` and a reviewed commit SHA to the Pi Git source in install, update and removal commands, or use a reviewed checkout for a session. Decisions may write `.decisions.log` and high-stakes records under `docs/decisions/`. Use a scratch project for trials.
+Inspect the skill, scripts and Pi extension before use. Decisions may write `.decisions.log` and high-stakes records under `docs/decisions/`. Use a scratch project for trials. [Skill and scripts](../skills/tiltrank/) · [Pi extension](../extensions/tiltrank.ts)
 
-**Verification status** — Remote install, repeat and removal: pending [live evidence](install-review/live-install.md). These remote routes require a published revision containing this package; the current release may still have the old layout. The checkout contains only `skills/tiltrank`; remote release packaging and discovery still need qualification. A list entry confirms registration. To check behavior, send the [queue example](../README.md#quick-start) with the invocation for your agent. Look for RabbitMQ to be excluded and a choice or clarifying question.
+## Verification status
+
+Published install, repeat and removal are **pending**. Local checks cover the
+package and, where stated, host registration. For each route, verify the
+resolved source revision and the skill a fresh session actually discovers.
+A list entry confirms registration. For an interactive invocation, send the
+queue example using the host command below and look for RabbitMQ to be excluded
+and a choice or clarifying question. [Queue example](../README.md#quick-start) · [Host evidence](porting-hermes-pi.md#discovery-and-invocation-evidence)
+
+At audited commit `9d7c9666911caddc6b6d8de6501c764e922576ee`, the push suite
+passed all nine jobs. The separate scheduled published-install workflow passed
+`local-validation` and failed `published-routes-pending` and `aggregate`
+because published receipts were missing. That workflow reports that it attempted
+no remote installation. Passing the push suite leaves the published gate
+pending. [Push run 49778524527](https://github.com/tomkabel/tiltrank/actions/runs/49778524527) · [Published-install run 50795508608](https://github.com/tomkabel/tiltrank/actions/runs/50795508608) · [Receipt requirements](install-review/live-install.md)
+
+## Source revisions
+
+The current package uses `skills/tiltrank` at version **0.5.0** in the
+audited checkout. Older tags have different layouts. v0.2.0 uses the
+`decision-picker` skill under Claude's skill directory. v0.3.0 uses
+`.claude/skills/tiltrank`. Use the guide for the revision you actually resolved.
+[v0.2.0 tree](https://github.com/tomkabel/tiltrank/tree/1063984d5cfa66abefafef26bceba7403702bcf8/.claude/skills/decision-picker) · [v0.3.0 tree](https://github.com/tomkabel/tiltrank/tree/4db8c5f40296c2dce5f5d5a982e528cacab43ff2/.claude/skills/tiltrank)
+
+The quick-start routes can follow upstream or select a tagged release.
+For Pi, append `@` and a reviewed full commit SHA to the Git source and use
+that same source for install, update and removal. For Claude, the checkout
+trial below can use a reviewed commit, and the GitHub CLI route supports
+`--pin`. The `skills@1.11.0` pin selects the installer version. Record the
+actual skill commit and inspect the project lock where that installer writes
+one. For the Hermes Hub route, inspect the bundle and record the resolved
+revision before accepting it as evidence for that version.
 
 ## Codex
 
@@ -35,6 +66,10 @@ pi -e git:github.com/tomkabel/tiltrank
 ```
 
 In Pi chat, look for `/panel` in completion and start the prompt with `/skill:tiltrank`. The bundled extension provides the menu and `/panel` for extra review. A skill copy alone lacks that menu.
+
+Pi loads executable TypeScript from the package. Review it as trusted code and
+verify the skill, command and tool from the same reviewed package. Qualify the
+installed Pi runtime and extension together. [Component inventory requirements](release-qualification.md#what-has-to-be-pinned-before-collection)
 
 To update, run `pi update git:github.com/tomkabel/tiltrank` in your shell. To remove, run `pi remove git:github.com/tomkabel/tiltrank`. Recheck `pi list` and start a fresh session.
 

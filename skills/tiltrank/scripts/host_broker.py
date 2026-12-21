@@ -218,10 +218,10 @@ class _DurabilityLedger:
       dirty pages clean and still serve them from the page cache). Only a
       fresh process (``forget``) starts without them.
     * ``entries``: store directories whose own entries (the log's creation,
-      the head's rename) were made but whose directory sync failed, so they
-      may not survive a crash. Snapshots there verify again only after a later
-      directory sync succeeds (``entries_synced``). Directory syncs are
-      retried, exactly as for ``dirs``; row data is not (``rows``).
+      the head's rename) may have changed without a successful directory sync.
+      Snapshots there verify again only after a directory sync succeeds
+      (``entries_synced``). Directory syncs are retried, exactly as for
+      ``dirs``; row data is not (``rows``).
 
     ``lock(directory)`` is one re-entrant lock per resolved store directory.
     Every store on that directory holds it across an append, a repair, a head
@@ -530,10 +530,9 @@ class AuthorityStore:
     def _head_status(self) -> tuple[str, dict | None]:
         """``(status, head)`` from one read of the signed head.
 
-        ``status`` is ``"absent"`` only when the head file is confirmed not to
-        exist (``FileNotFoundError``). Any other read error (EIO, EACCES, a
-        path component that is not a directory) is ``"unreadable"``: the head
-        may exist, so it is never mistaken for a new, empty store. A head that
+        ``status`` is ``"absent"`` only when opening the head finds no file.
+        Metadata and read errors after opening it, including
+        ``FileNotFoundError``, are ``"unreadable"``. A head that
         reads but does not decode, or whose MAC fails, is ``"invalid"``; a good
         one is ``"valid"`` and returned.
 
@@ -545,11 +544,7 @@ class AuthorityStore:
             present, raw = self._read_regular(self.head_path)
             if not present:
                 return "absent", None
-        except FileNotFoundError:
-            return "absent", None
         except (OSError, ValueError):
-            # An I/O or metadata error, or invalid UTF-8: the head's existence
-            # and content are both unknown.
             return "unreadable", None
         try:
             head = json.loads(raw)
@@ -691,7 +686,7 @@ class AuthorityStore:
                 raise ValueError("log or head is a symlink")
             if not lines:
                 if _LEDGER.entries_pending(self.path.parent):
-                    raise ValueError("signed head not durably published")
+                    raise ValueError("store directory entries not durably synced")
                 status, head = self._head_status()
                 if head is None:
                     if status != "absent":
@@ -728,6 +723,9 @@ class AuthorityStore:
             record["mac"] = self._mac(payload_digest, prev)
             line = json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
             if handle is None:
+                # Exclusive open can create the entry before descriptor
+                # validation or setup fails. Keep it pending until synced.
+                _LEDGER.entries_unsynced(self.path.parent)
                 fd = self._open_regular(
                     self.path,
                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL,
@@ -747,7 +745,9 @@ class AuthorityStore:
             if handle is not None:
                 handle.close()
             raise StoreAppendError(
-                f"append not started: {exc}", committed=False
+                f"append not started: {exc}",
+                committed=False,
+                unverified=_LEDGER.entries_pending(self.path.parent),
             ) from exc
         try:
             handle.write(line)
@@ -996,8 +996,8 @@ class AuthorityStore:
             # whether or not the head already names that row.
             return False
         if not chain:
-            # An empty log: only a genesis head whose rename was not synced
-            # can be repaired, by a directory sync that now succeeds.
+            # An empty log: retry the directory sync for an unconfirmed
+            # genesis head or new log entry.
             if not _LEDGER.entries_pending(self.path.parent):
                 return False
             try:

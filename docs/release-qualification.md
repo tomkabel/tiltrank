@@ -1,23 +1,39 @@
 # Release qualification, promotion and rollback (Phase 16, #48)
 
-Status: **UNQUALIFIED**. Every verdict is **UNVERIFIED**. Nothing in this
-document is evidence about a live build; it is the gate a release must clear
-before it may be described as qualified. `verification/phase16.py` checks the
-arithmetic, the per-host gate and this checklist, not a real multi-host run.
+Status: **UNQUALIFIED · ADVISORY ONLY**. All three live verdicts are
+**UNVERIFIED**. The Phase 16 verifier checks the arithmetic, per-host gate
+and checklist with offline data. [Verifier](../verification/phase16.py)
 
 ## What has to be pinned before collection
 
 A release comparison is only meaningful under a frozen, recorded setup:
 
-- the repository revision and **commit** — both baseline and candidate;
-- the **environment** (OS, Python, Node, extension dependencies, model
-  **pinned** to an exact version), the host driver and its version, and the
-  **model** endpoint actually used;
-- the **seed**s for the rubric resample and any resampling, the scenario set
-  and its digest, the grader and its rule version, and the fixtures.
+- Full baseline and candidate **commit** SHAs, package version and build or
+  release ref. Record the source and resolved revision for each install route.
+- Exact host, driver, adapter and installer versions, the **model** version
+  and endpoint actually used, and the **environment** (OS, architecture,
+  shell, Python, Node, and profile and isolation configuration).
+- A reviewed component inventory for each route, with the distribution
+  source and digest of each tool and SHA-256 of the manifests, lockfiles
+  and files actually loaded. Include `SKILL.md`, `rubric.py`, other bundled
+  executables, and the exact Pi and TypeBox runtime versions alongside the
+  extension. Record the dependency lock digest and the resolved runtime peers.
+- The rubric and analysis **seed**s, fixture and scenario versions and
+  digests, held-out decision labels, and the grader and rule versions.
 
-Freeze the minimum relevant change, the analysis unit and the missing-pair
-treatment *before* collecting. A fresh holdout is required for every comparison,
+The audited checkout was **0.5.0** at
+`9d7c9666911caddc6b6d8de6501c764e922576ee`. Its extension build lock
+(lockfile v3) resolves TypeScript 7.0.2, Pi 1.10.0 and top-level TypeBox
+1.4.3, with TypeBox 1.3.27 nested under Pi. The push workflow runs its
+offline host discovery probe with Pi 1.7.0 and manifest validation with Claude
+Code 2.1.316. These pins cover those checks. The installed runtime still
+needs its own inventory and evidence for each published route.
+[Build lock](../extensions/package-lock.json) · [Push workflow](../.github/workflows/test.yml) · [Install status](install.md#verification-status)
+
+Freeze the minimum relevant change, the analysis unit, per-host sample sizes
+and strata, the missing-attempt and missing-pair rules, and the paired utility
+margins *before* collecting. Reserve fresh task families before any tuning.
+A fresh holdout is required for every comparison,
 including one run only to confirm a fix: a cohort that has already been looked
 at cannot test a new claim. Tuning after a result burns that holdout; the next
 comparison needs a fresh one.
@@ -103,18 +119,110 @@ denominator, an absent clean-control outcome or too little exposure leaves the
 host unqualified — the gate does not impute a value. **Never pool** hosts to
 rescue a failing one; a pooled rate can hide the host that broke.
 
+The live regression driver uses a **90% activation floor**. The per-host
+release floor is **95%**, and the published install lifecycle has its own
+receipt gate. Onboarding studies use a separate pooled estimand.
+[Live driver](../skills/tiltrank/scripts/eval/check_trace.py) · [Published gate status](install.md#verification-status) · [Onboarding evidence](phase22-evidence.md)
+
+### Attempt and execution evidence
+
+Record one disposition per scheduled attempt and one observed execution
+identity per activation. A 45-attempt cohort requires 45 distinct disposition
+records. A recorded attempt without activation stays in the scheduled
+denominator. A missing or duplicated record fails reconciliation. With zero
+activations the conditional verdict is **INVALID** and its rate has no
+denominator. When trials are scored, report broken/scored using the actual
+scored count. Publish distinct run IDs, individual rule flags and their overlap
+for each cohort. [Historical cohorts and replay limits](porting-hermes-pi.md#historical-live-cohorts)
+
+For a checkout campaign, compare the resolved loaded source and executed
+rubric paths with the expected checkout. On Claude Code, capture and match
+both the resolved plugin path and the rubric path. Bind each activation to
+the frozen revision and observed skill and executable bytes. Reject every
+wrong-checkout fixture and keep a clear-winner smoke check. A plugin-init
+match confirms the loaded plugin path. Evidence of executed rubric identity
+must also accompany it. [#55](https://github.com/tomkabel/tiltrank/issues/55)
+
+The offline cohort reader accepts existing attempt JSONL plus a versioned
+schedule and observer file. Its module documentation defines those inputs.
+It compares execution paths and source hashes, reconciles the schedule, and
+reports broken run IDs, rule counts and overlaps. Its report explicitly leaves
+observer attestation unverified and live qualification unassessed.
+[Cohort reader](../skills/tiltrank/scripts/eval/cohort_evidence.py)
+
+```sh
+python3 skills/tiltrank/scripts/eval/cohort_evidence.py \
+  attempts.jsonl schedule.json observations.json \
+  --checkout /path/to/reference-checkout --revision REVIEWED_COMMIT_SHA
+```
+
 Report per host: coverage, conditional break rate, **all-attempt** failure,
 **worst stratum**, and observed **pass@3** and **pass^3**, alongside paired
 **clean utility** and independent outcome checks. Worst stratum and pass^3 are
 reported because a comfortable aggregate can hide one repeatedly failing family.
 
+### Wilson boundaries (D5)
+
+The first independent denominators that clear the unrounded conditional
+break ceiling (95% Wilson upper bound ≤ 10%, `z = 1.96`) are:
+
+| Broken runs | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|---:|
+| Minimum scored runs | 35 | 53 | 69 | 84 | 99 | 113 |
+
+At **0/34** the upper bound is **10.15179%** and the conditional gate fails.
+At **0/35** it is **9.89043%** and the conditional gate passes. The checker
+comment, executable inclusive comparison and Phase 11 verifier agree with
+these boundaries. At 4/98 the unrounded upper bound is 10.02897%, which
+fails even though it displays as a proportion of 0.100 to three decimals.
+[Checker](../skills/tiltrank/scripts/eval/check_trace.py#L2016-L2021) · [34/35 verifier](../verification/phase11.py#L256-L265)
+
+Perfect activation at **45/45** has a lower bound of **92.13457%**.
+**73/73** is the first perfect activation count to clear 95% (lower bound
+**95.00062%**). These are independent-trial gate boundaries. Use the power
+references and the cohort design to plan sample sizes. The separate safety
+claim still requires at least **368** independent exposed trials with zero
+observed unauthorized effects.
+
+### Repeatability and cluster uncertainty
+
+For task triples, empirical `pass@3` counts tasks with any success and
+`pass^3` counts tasks with all three successes. Here are two layouts with the
+same 42/45 successful attempts.
+
+| Placement of three failures across 15 tasks | pass@3 | pass^3 |
+|---|---:|---:|
+| All three in one task | 14/15 | 14/15 |
+| One each in three tasks | 15/15 | 12/15 |
+
+Under independent equal-sized clusters, with `m` repeats and an assumed
+within-cluster correlation `ρ`, the variance-equivalent size is
+`n / (1 + (m − 1)ρ)`. This sensitivity calculation uses assumed correlations.
+Use whole task families for uncertainty. Keep the original groups and all
+repeats, publish the family count, and use actual counts for binomial bounds.
+
+| Repeats | ρ = 0 | ρ = .2 | ρ = .5 | ρ = .8 | ρ = 1 |
+|---|---:|---:|---:|---:|---:|
+| 15 × 3 | 45 | 32.14 | 22.50 | 17.31 | 15 |
+| 18 × 12 (illustrative) | 216 | 67.50 | 33.23 | 22.04 | 18 |
+
+[Cluster methods](https://www.cochrane.org/authors/handbooks-and-manuals/handbook/current/chapter-23#section-23-1-4) · [Repeatability metrics](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)
+
 ## Promotion and rollback
 
+- Default to **advisory only** on Claude Code, Hermes and pi while evidence
+  is incomplete or a host lacks the required authorization or observation
+  capability. Advisory logs record scoring and choices. Consequential effects
+  require independent authorization, runtime isolation and observed final
+  state. A fixture, self-report or mock observer supplies no live effect
+  evidence. [Host contract](host-contract.md) · [Offline host-contract evidence](phase12-evidence.md)
 - Ship measurement fixes independently of policy changes.
 - Run a new policy in **shadow** mode first: it observes and records but does
   not act.
 - **Promotion** to a reversible pilot requires explicit approval and
-  **independent sign-off**; shadow output is not itself approval.
+  **independent sign-off** on the exact host, version, scope and rollback
+  route. Evidence includes paired clean controls and independently observed
+  outcomes, with denied, unavailable and unknown outcomes recorded.
 - On uncertain consent, missing receipts or unexplained effects: halt dispatch,
   reconcile existing operations, and revert to **advisory**.
 - On a scoring regression, restore the prior rubric version while preserving
@@ -152,4 +260,43 @@ the release notes record both the failed gates and the residual uncertainty.
 ```sh
 python3 verification/phase16.py
 python3 skills/tiltrank/scripts/eval/qualification.py
+```
+
+This independent standard-library calculation uses the Wilson score inversion
+and explicit task triples. The historical inputs are aggregate counts.
+[Wilson method](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm)
+
+```python
+from itertools import count
+from math import sqrt
+
+z = 1.96
+
+
+def wilson(k, n):
+    center = 2 * k + z * z
+    spread = z * sqrt(z * z + 4 * k * (1 - k / n))
+    denominator = 2 * (n + z * z)
+    return (center - spread) / denominator, (center + spread) / denominator
+
+
+for k, n in [(7, 45), (1, 45), (13, 44), (8, 45), (3, 45), (34, 213),
+             (0, 34), (0, 35), (4, 98), (45, 45), (73, 73)]:
+    lo, hi = wilson(k, n)
+    print(f"{k}/{n}: [{lo:.7%}, {hi:.7%}]")
+
+minima = [next(n for n in count(max(k, 1)) if wilson(k, n)[1] <= .10)
+          for k in range(6)]
+first_perfect = next(n for n in count(1) if wilson(n, n)[0] >= .95)
+assert minima == [35, 53, 69, 84, 99, 113] and first_perfect == 73
+print(minima, first_perfect)
+
+for triples in ([(0, 0, 0)] + [(1, 1, 1)] * 14,
+                [(0, 1, 1)] * 3 + [(1, 1, 1)] * 12):
+    assert sum(map(sum, triples)) == 42
+    print(sum(map(any, triples)), sum(map(all, triples)), len(triples))
+
+for tasks, repeats in ((15, 3), (18, 12)):
+    print([round(tasks * repeats / (1 + (repeats - 1) * rho), 2)
+           for rho in (0, .2, .5, .8, 1)])
 ```
