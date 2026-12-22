@@ -64,16 +64,14 @@ Cheap and it dominates everything downstream. Before ranking anything:
 - **The script decides whether a ranking exists.** `fit_to_constraints` may differ across
   survivors only if a `soft` requirement is stated: a hard requirement every survivor
   passes cannot separate them on fit, nor, without a soft need, can known fit vs `null`.
-  When fit is tied, or a survivor's hard constraint is `unknown`, the band is
-  `Undetermined` (`ESCALATE missing-context`), there is no order and no recommendation,
-  and the output says what is missing. **On `Undetermined`, the ask is at most 3 closed
-  clarifying questions, not the option menu** ("One instance / Several replicas / Don't
-  know yet"). Each answer becomes a requirement with `source: "user"`, then re-run. "Don't
-  know yet" becomes `source: "assumed"`. **An assumed requirement exists only as the
-  answer to a clarify round**, never a guess before one; the ranking it produces is capped
-  at `Contested` (`ESCALATE assumed-requirement`), and **every assumed requirement is
-  stated in the ask body.** One clarify round per decision. A second `Undetermined` goes
-  to the user as "can't rank without X"; never loop.
+  Tied fit, an `unknown` hard constraint, or tied highest conservative totals produce
+  `Undetermined` (`ESCALATE missing-context`) with what to clarify and no recommendation or default pick.
+  Tied options remain eligible, with Pareto dominators displayed above options they
+  dominate even on zero-weight criteria. **On `Undetermined`, the ask is at most 3 closed clarifying questions, not the option menu**
+  ("One instance / Several replicas / Don't know yet"). Record the answer as a requirement with `source: "user"` and rerun.
+  "Don't know yet" becomes `source: "assumed"`. **An assumed requirement exists only as the answer to a clarify round**,
+  caps separation at `Contested` (`ESCALATE assumed-requirement`), and **every assumed requirement is stated in the ask body.**
+  One clarify round per decision. Report a second `Undetermined` as "can't rank without X".
 - **A lean towards an option is a vote, not a requirement.** If nothing else separates the
   options, stay `Undetermined` and ask what makes that one attractive. A requirement
   naming an option is a vote too: state the need without the name. List short names the
@@ -109,14 +107,9 @@ truth for the weights:
 | `reversibility` | 0.30 |
 | `precedent` | 0.20 |
 
-Plus one thing that is **not** a value criterion and is **not** weighted:
-`evidence`. How much *you* verified is a fact about your knowledge, not about the
-option. Mixing it into the total makes an option better because you happened to
-research it. It is carried separately and gates escalation instead.
+The unweighted `evidence` level records how much you verified and gates escalation.
 
-**Score by picking a band, and pass that band's number.** The anchors define
-three levels. The script rejects anything else — `87` claims resolution no
-anchor can justify, and false precision at the input lands in the sort order.
+**Score by picking a band, and pass that band's number.** The script accepts three levels or `null`.
 
 | pass | band | |
 |---|---|---|
@@ -198,33 +191,38 @@ python3 "<skill-dir>/scripts/rubric.py" <<'JSON'
 JSON
 ```
 
-This example comes back `Contested` with `ESCALATE — not-separable,
-unverified-evidence`: the lead rests on one rating, one rating is `null`, and
-the lead was never checked. That is the normal shape of a first run, not a
-failure. Drop the `soft` requirement and it comes back `Undetermined`.
+The example is `Contested` with `ESCALATE — not-separable, unverified-evidence`.
+Drop the `soft` requirement and it comes back `Undetermined`.
 
 `"feasible": false` with a `note` is the shorthand for an option that fails a
 hard constraint you did not list. `feasible` must be the JSON boolean `true` or
 `false`: the script rejects `"false"`, `0`, `null` and `"no"` rather than guess
 which way you meant them. Requires Python >= 3.10, stdlib only.
 
-The script's first line stands alone (`tiltrank: 3 ranked · 1 excluded (…) ·
-Contested · ESCALATE not-separable`), then each option's levels as words, a
-`lead rests on` line, a `separation` reading, the `band`, and — when the call
-should not stand on its own — an `ESCALATE` line naming its reasons. The default
-output has no totals, because Claude Code shows Bash output to the user. **Never
-pass `--json` in a Claude Code session, and never write a total into your
-reply.** `--table` and `--json` exist for batch tooling, not for the ask.
+The headline gives the band and escalation reasons. The default output shows levels as
+words because Claude Code shows Bash output to the user. **Never pass `--json` in a Claude Code session,
+and never write a total into your reply.** Use `--table` and `--json` for batch tooling.
+
+Ranking compares unrounded conservative totals with zero contribution from each `null`. JSON `rank_key`
+and `lo` show the rounded lower total. `point` renormalizes over known criteria for display.
+JSON `hi` and the upper endpoint of the table's `[lo-hi]` range show the rounded uncertainty envelope,
+allowing 100 per unknown. The highest legal completion uses 90 per unknown, so its ceiling can be lower.
+
+The weighted sum treats a 20→60 swing as 40 points and a 60→90 swing as 30 before weighting.
+Check that these relative swings fit the user's needs. Changing the spacing can reverse a ranking
+even with complete ratings. If a criterion is split into exact copies, preserve its total weight.
 
 **`separation` is measured, not asserted.** The script resamples the weights and
 jitters every sub-score by one anchor band 400 times, escalating to 40,000 when the
 95% Wilson interval contains 0.90; only a lower bound at or above 0.90 is `robust`.
-It also runs a deterministic probe: give the top option the runner-up's rating on one
-criterion at a time. If any single substitution flips the order, the output says
-`lead rests on: <criterion> of <option>` and the band is `Contested` whatever the
-resampling said — the lead is one mis-scored rating away from wrong. Otherwise it
-says `lead holds on every single rating`. Criteria are ordered by expected utility
-gain under a uniform prior over the three anchors. **When `lead rests on` names several criteria, the first falsifying probe must target the first criterion named.** Do not talk yourself past either a `fragile` reading or a `lead rests on` line.
+Concentration and jitter can change the band. The exact weight interval diagnostic keeps ratings fixed and checks every rival.
+
+The deterministic probe gives the top option the runner-up's rating on one criterion at a time.
+A tie or reversal of their conservative totals appears in `lead rests on: <criterion> of <option>`
+and caps separation at `Contested`. A clean probe says `lead holds on every single rating tested against the runner-up`.
+The signed score-change heuristic orders criteria by the mean of the better total across the three anchor
+substitutions, minus the current better total. This difference can be negative.
+**When `lead rests on` names several criteria, the first falsifying probe must target the first criterion named.** Do not talk yourself past either a `fragile` reading or a `lead rests on` line.
 
 ### 3. Escalate when the call is genuinely close, or when asked
 
@@ -338,7 +336,7 @@ Then three things that counteract the fact that a sorted, marked, default-first
 menu is already steering the user:
 
 - **Quote the runner-up case.** The `lead rests on` line *is* the runner-up's
-  case: it names the one rating that would put #2 on top. Quote it; do not
+  case: it names each rating that could erase the lead over #2. Quote it; do not
   narrate a steelman of your own.
 - **Disclose self-generated options.** If you wrote the candidate list yourself,
   say so: *"I wrote these options, so treat my ranking as biased."*

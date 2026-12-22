@@ -99,6 +99,12 @@ not-required-observed (an unnecessary escalation) are different failures and
 are never collapsed into one "mismatch" count. Denied calls, clarify rounds,
 user declines and the earliest decisive verdict are counted alongside.
 
+An absent or null `required` or `observed` value is unknown and stays outside
+the four observed cells and their denominator. The per-stratum `unknown`
+counts identify missing required-only, observed-only or both fields.
+Other non-boolean values fail validation. Complete boolean rows keep their
+existing output.
+
 `earliest_decisive_verdict` skips `missing-context` events: a clarify round is
 not yet a decision, so it cannot be the decisive verdict even when the later run
 is `not-separable`. `escalation_crosstab` counts `earliest_decisive` only for

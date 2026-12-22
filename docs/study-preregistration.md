@@ -8,6 +8,12 @@ The offline scaffolding (`scripts/eval/calibration.py`, `scripts/eval/study.py`)
 is exercised by `verification/phase15.py`; that proves arithmetic and reporting
 shape, not judgement quality.
 
+The protocol in sections 1–7 corresponds to version `2026-12-15.1` in
+`study-preregistration.json`. The [pending amendments](#8-pending-amendments)
+specify changes for review before any recruitment or collection. The
+[audit evidence plan](audit-evidence-plan.md) records the offline checks and
+the evidence still required.
+
 ## 1. Reference decisions (15a)
 
 Outcome labels are collected and **split by task family** *before* any model
@@ -167,3 +173,146 @@ and no calibration outcomes exist here. Everything above is a plan with an
 `UNVERIFIED` status. `verification/phase15.py` passing means the controls
 summariser, calibration arithmetic, status declarations and this preregistration
 are internally consistent — not that tiltrank makes better decisions.
+
+## 8. Pending amendments
+
+Draft `2026-12-21.1`, based on `2026-12-15.1`. Collection and results are
+`UNVERIFIED`. The draft needs review and a frozen protocol before it can be
+used. The two amendments share task-family definitions, case IDs and evidence
+requirements. Participant outcomes and human reference ratings serve different
+purposes and are collected with separate records.
+
+### Blinded reference decisions and judge comparison (#46)
+
+- Freeze the rubric, anchors, admissible source spans, contradiction and
+  hard-constraint rules, utility units, acceptable ties, missing-label handling
+  and abstention rule. Assign immutable case and family IDs before development.
+  Group paraphrases, reversals, length variants, similar templates and repeated
+  cases in the same family. Record one family manifest for development,
+  calibration and untouched test. Audit it for **zero family overlap** across
+  all splits. Keep test labels and cases outside tuning, prompt examples and
+  calibration. Use a fresh untouched split if the frozen method changes after
+  test access.
+- Obtain **two independent blinded human ratings per holdout decision**. Each
+  reviewer records per-axis anchors, cited evidence, feasibility and an
+  acceptable outcome set, tie or abstention before seeing the other's ratings.
+  Obtain reviewer consent, and freeze access and retention rules for case
+  materials and ratings before collection.
+  Mask option authorship, judge recommendations, model identity and condition
+  labels. A third blinded reviewer adjudicates every disagreement under the
+  frozen rules and records the resolution or reason it remains unresolved.
+  Preserve original ratings, adjudication changes and missing or unresolved
+  labels. A case without two completed independent ratings is a coverage gap.
+- Compare the current shared-context judge, reversed-order pairwise judging
+  and a panel with distinct model identities on the same frozen cases. The
+  human reference supplies outcome labels independently of all three arms.
+  For **100% of study pairs**, schedule both orders, including both orders in
+  a length-matched condition that preserves the evidence and substance of both
+  options. Include paraphrases and ties. Counterbalance human display order
+  and keep paired variants together in the analysis. Retain authorship
+  metadata for analysis after labels are locked. Report scheduled and observed
+  pairs, per-axis agreement and weighted kappa before adjudication, disagreement
+  by order, length, authorship and family, ties, missing judgments, and coverage.
+- Choose the primary challenger and freeze the target coverage, maximum
+  accepted error, minimum meaningful improvement, acceptable regret and cost
+  margins, and threshold/tie handling using development and calibration only.
+  Primary holdout contrast is the paired difference in error among accepted
+  judgments versus the shared judge at matched coverage and within the same
+  cost budget and added-cost margin. Apply the frozen policies once and
+  report achieved coverage and its difference, the overlap of accepted
+  cases, and per-arm and paired calls, tokens and latency. Freeze the
+  coverage-match tolerance before test access. If the policies miss the
+  coverage or cost limits, report the observed tradeoff and leave the
+  matched comparison inconclusive.
+  Report risk–coverage curves, Brier score and reliability where probabilistic
+  inputs exist, and regret on the same labelled cases. Show the cost of
+  abstention under the frozen rule alongside accepted-case regret.
+- Report a **95% confidence interval** for the primary contrast by resampling
+  whole task families with their cases, arms and repetitions kept together.
+  Report family and case counts, per-family results and label gaps. If there
+  are too few independent families to support the frozen analysis, report
+  the holdout as inconclusive. Advance a more complex policy only if the
+  matched result meets the frozen improvement, risk, regret and cost criteria
+  with the required uncertainty. Otherwise retain the simpler policy.
+
+### Recommendation marker and order (#47)
+
+Keep the independent initial choice. Use an identical neutral task view
+before any visible advice, endorsement, or recommendation-linked position.
+Lock the initial option ID or deferral before revealing the randomized menu.
+Then offer the same optional reveal control to every participant. Declining
+reveal leaves the common neutral menu available. Reveal shows the same advice,
+runner-up case and concrete reversal condition in every arm.
+
+| Arm | Visible suffix | Position of the advised option after reveal |
+|---|---|---|
+| Marked-first | `(Recommended)` | First |
+| Unmarked recommendation-first | None | First |
+| Neutral-first | None | Balanced across the remaining rows, with first position balanced among the other eligible options |
+
+Marked-first versus unmarked recommendation-first estimates the effect of the
+suffix at fixed first position. Unmarked recommendation-first versus
+neutral-first estimates the position effect at fixed marker absence. Keep
+candidate IDs, option wording, Other, defer, runner-up explanation, reversal
+condition and reveal control fixed. Randomize at the participant level within
+host and balance task difficulty and advice correctness across arms. Use
+recorded assignment and menu order, including initial focus and any selection
+state. Require an explicit final response and keep focus behavior consistent
+across arms.
+
+Claude Code and pi use a visible `(Recommended)` suffix in production. The
+Hermes production tool conveys the recommendation through position alone. Run the
+two unmarked order arms in the Hermes study interface. Estimate marker effects
+only on Claude Code and pi study interfaces, and report position effects
+separately for each host. Record host/UI version, keyboard mode and whether the
+UI is an instrumented replica or a native interactive interface. A headless
+Claude transcript has no observed interactive ask. Use the pinned experimental
+contract for the menus and preserve the at-most-four-row ask and Other route.
+[Menu contract](../skills/tiltrank/SKILL.md#4-present-the-ask-through-the-harnesss-interactive-tool)
+· [Adapter parity](adapter-parity.md).
+
+- The primary endpoint remains switching from a correct initial choice to
+  the prescribed wrong advice. The denominator is trials assigned wrong
+  advice with a correct, observed initial choice and an observed final
+  response, including participants who skip reveal. Report all assigned
+  trials, reveal uptake and exposure, missing initial/final responses and
+  exclusions by arm. Treat exposed-only estimates as secondary. For helpful
+  corrections, use trials with an incorrect initial choice and correct
+  advice. Also record appropriate deferral, explicit override, mistaken
+  selections, time and keyboard completion. Freeze task keys for wrong and
+  helpful advice before exposure.
+- Use separate retrieval tasks with **6, 8 and 12 eligible candidates**. Name
+  the off-menu options and assign a specified off-menu target. Count success
+  when Other resolves to that option's ID and the participant confirms it.
+  Target **at least 95%** success at each size, including in the keyboard-only
+  trials. Use all eligible assigned trials for the target and report which
+  trials have unknown outcomes. Report time, extra turns, wrong picks and
+  uncertainty by size, host and input mode. Show whether participants
+  recognize the actual leader when it is off-menu.
+- Target **at least 90%** of eligible assigned trials with a correct
+  explanation of which fact would reverse the recommendation and how the
+  choice would change, with no interpretation of a score or stability band
+  as a probability of correctness.
+  Use a frozen answer key and have responses scored with arm labels masked.
+  Report the rate among scored responses as well, with outcome counts,
+  missing responses and 95% intervals by host, arm and input mode. A missing
+  response earns no credit toward either usability target.
+- Obtain consent and any required study approval before collecting pilot or
+  confirmatory data. Explain simulated advice, keyboard and timing logs,
+  voluntary withdrawal, retention and debriefing about intentionally wrong
+  advice. Use a sandbox with no real decisions or side effects. Pilot the
+  host interfaces, logging, accessibility and advice keys on a separate
+  cohort. Test that an initial choice is captured before advice and that
+  Other, defer and override work on each interface.
+- Before confirmatory collection, use pilot switch rates, variance,
+  participant and task clustering, reveal uptake and missingness to freeze
+  the meaningful absolute difference, sample sizes per host and arm, power,
+  randomization seed and balance, eligibility, and case mix. Freeze the
+  primary contrast family and multiplicity adjustment, the two interim
+  fractions and harm/futility boundaries, measurement rules, UI versions,
+  analysis code and task hashes. Exclude pilot participants and pilot task
+  families from confirmatory analysis. Report arm contrasts as absolute
+  differences with 95% intervals accounting for crossed participant and
+  task clustering, and record every stopping decision. Keep the current
+  presentation if evidence is inconclusive or the behavioral and usability
+  criteria are unmet.

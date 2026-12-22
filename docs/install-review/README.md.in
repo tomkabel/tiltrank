@@ -157,7 +157,7 @@ tiltrank: 2 ranked · 1 excluded (Managed SaaS) · Separated
 2. In-memory LRU  fit low · reversibility high · precedent low · evidence med
 --. Managed SaaS  EXCLUDED — violates the self-hosted requirement
 
-lead holds on every single rating
+lead holds on every single rating tested against the runner-up
 separation: robust — how often this option stays on top under resampled weights and one-band rating noise
 band: Separated
 separated: yes — a recommendation is defensible

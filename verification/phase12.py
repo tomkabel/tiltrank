@@ -2537,8 +2537,11 @@ def t_12b_publication_lock_and_fifo_links():
             def __enter__(self):
                 name = _threading.current_thread().name
                 if name in attempts:
-                    attempts[name].set()
-                self.lock.acquire()
+                    if not self.lock.acquire(blocking=False):
+                        attempts[name].set()
+                        self.lock.acquire()
+                else:
+                    self.lock.acquire()
                 if name in entered:
                     if not synced.is_set():
                         violations.append(name)

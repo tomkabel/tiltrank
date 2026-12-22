@@ -1,0 +1,279 @@
+"""Hermetic checkout and cohort evidence tests. No hosts or observer are run."""
+
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import check_trace
+import cohort_evidence
+
+REVISION = "a" * 40
+MARKER = "HYBRID_RESCORED"
+ESCALATION = "ESCALATION_WHEN_CONTESTED"
+
+
+class CohortEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.checkout = self.root / "checkout"
+        self.plugin = self.checkout / "skills"
+        self.rubric = self.plugin / "tiltrank/scripts/rubric.py"
+        self.identity = {
+            "revision": REVISION,
+            "plugin_path": str(self.plugin),
+            "rubric_path": str(self.rubric),
+        }
+        for key, path, content in (
+            (
+                "plugin_manifest_sha256",
+                self.plugin / ".claude-plugin/plugin.json",
+                b"{}\n",
+            ),
+            ("skill_sha256", self.plugin / "tiltrank/SKILL.md", b"# Synthetic skill\n"),
+            ("rubric_sha256", self.rubric, b"# Synthetic rubric\n"),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            self.identity[key] = hashlib.sha256(content).hexdigest()
+        self.schedule = {"version": 1, "cohort": "synthetic", "run_ids": []}
+        self.observer_file = {"version": 1, "cohort": "synthetic", "observations": []}
+        self.attempts = []
+
+    def add_run(self, outcome, flags=()):
+        row = check_trace.attempt_record(
+            "clear-winner", len(self.attempts), outcome, flags
+        )
+        self.attempts.append(row)
+        run_id = row["run_id"]
+        self.schedule["run_ids"].append(run_id)
+        if outcome in ("evaluated_clean", "evaluated_broken"):
+            self.observer_file["observations"].append(
+                {"run_id": run_id, **self.identity}
+            )
+        return run_id
+
+    def report(self):
+        return cohort_evidence.reconcile_cohort(
+            self.schedule,
+            self.attempts,
+            self.observer_file,
+            checkout=self.checkout,
+            revision=REVISION,
+        )
+
+    def test_clear_winner_with_observed_identity_and_legacy_attempt_row(self):
+        run_id = self.add_run("evaluated_clean")
+        self.assertIsNone(self.attempts[0]["commit"])
+        report = self.report()
+        self.assertTrue(report["reconciled"])
+        self.assertEqual(report["observed_execution_run_ids"], [run_id])
+        self.assertEqual(
+            report["conditional"], {"status": "reported", "scored": 1, "broken": 0}
+        )
+        self.assertFalse(report["observation_attestation_verified"])
+        self.assertEqual(report["live_qualification"], "not_assessed")
+
+    def test_rejects_absent_duplicate_and_incomplete_observations(self):
+        self.add_run("evaluated_clean")
+        observations = self.observer_file["observations"]
+        observation = observations.pop()
+        with self.assertRaisesRegex(
+            ValueError, r"observations: missing run IDs.*clear-winner\.0"
+        ):
+            self.report()
+        observations.extend((observation, dict(observation)))
+        with self.assertRaisesRegex(ValueError, "observations: duplicate run_id"):
+            self.report()
+        observations.pop()
+        del observation["rubric_sha256"]
+        with self.assertRaisesRegex(ValueError, "missing or mismatched rubric_sha256"):
+            self.report()
+
+    def test_rejects_wrong_paths_even_for_byte_identical_checkout(self):
+        self.add_run("evaluated_clean")
+        other = self.root / "other-checkout"
+        shutil.copytree(self.checkout, other)
+        for field, path in (("plugin_path", self.plugin), ("rubric_path", self.rubric)):
+            with self.subTest(field=field):
+                wrong_path = other / path.relative_to(self.checkout)
+                self.observer_file["observations"][0] = {
+                    "run_id": "clear-winner.0",
+                    **self.identity,
+                    field: str(wrong_path),
+                }
+                with self.assertRaisesRegex(ValueError, field):
+                    self.report()
+
+    def test_rejects_wrong_revision_or_bytes_at_the_right_path(self):
+        run_id = self.add_run("evaluated_clean")
+        for field in (
+            "revision",
+            "plugin_manifest_sha256",
+            "skill_sha256",
+            "rubric_sha256",
+        ):
+            with self.subTest(field=field):
+                self.observer_file["observations"][0] = {
+                    "run_id": run_id,
+                    **self.identity,
+                    field: "b" * len(self.identity[field]),
+                }
+                with self.assertRaisesRegex(ValueError, field):
+                    self.report()
+        self.observer_file["observations"][0] = {"run_id": run_id, **self.identity}
+        self.attempts[0]["commit"] = "b" * 40
+        with self.assertRaisesRegex(ValueError, "commit conflicts"):
+            self.report()
+
+    def test_45_dispositions_report_distinct_breaks_and_overlap(self):
+        overlap = self.add_run("evaluated_broken", [MARKER, ESCALATION, MARKER])
+        broken = [overlap]
+        broken.extend(self.add_run("evaluated_broken", [MARKER]) for _ in range(5))
+        broken.extend(self.add_run("evaluated_broken", [ESCALATION]) for _ in range(2))
+        for _ in range(32):
+            self.add_run("evaluated_clean")
+        for outcome in check_trace.ATTEMPT_CLASSES[:-2]:
+            self.add_run(outcome)
+
+        report = self.report()
+        self.assertEqual(report["cohort"], "synthetic")
+        self.assertEqual((report["scheduled"], report["recorded"]), (45, 45))
+        self.assertEqual(
+            report["counts"],
+            dict.fromkeys(check_trace.ATTEMPT_CLASSES[:-2], 1)
+            | {"evaluated_clean": 32, "evaluated_broken": 8},
+        )
+        self.assertEqual(
+            report["conditional"], {"status": "reported", "scored": 40, "broken": 8}
+        )
+        self.assertEqual(set(report["broken_runs"]), set(broken))
+        self.assertEqual(report["broken_runs"][overlap], [ESCALATION, MARKER])
+        self.assertEqual(report["rule_counts"], {MARKER: 6, ESCALATION: 3})
+        self.assertEqual(report["overlap_run_ids"], [overlap])
+        row = self.attempts.pop(42)
+        self.assertEqual(row["outcome_class"], "missing_activation")
+        with self.assertRaisesRegex(
+            ValueError, r"attempts: missing run IDs.*clear-winner\.42"
+        ):
+            self.report()
+        self.attempts.append(dict(row, run_id="extra"))
+        with self.assertRaisesRegex(
+            ValueError, r"missing run IDs.*42.*unexpected run IDs.*extra"
+        ):
+            self.report()
+        self.attempts[-1] = self.attempts[0]
+        with self.assertRaisesRegex(ValueError, "attempts: duplicate run_id"):
+            self.report()
+
+    def test_zero_evaluated_and_observation_for_an_interrupted_attempt(self):
+        missing = self.add_run("missing_activation")
+        timed_out = self.add_run("timeout")
+        self.assertEqual(
+            self.report()["conditional"],
+            {"status": "INVALID", "scored": 0, "broken": 0},
+        )
+        observations = self.observer_file["observations"]
+        observations.append({"run_id": missing, **self.identity})
+        with self.assertRaisesRegex(ValueError, "observations:.*unexpected run IDs"):
+            self.report()
+        observations[0]["run_id"] = timed_out
+        report = self.report()
+        self.assertEqual(report["observed_execution_run_ids"], [timed_out])
+        self.assertEqual(report["counts"]["timeout"], 1)
+        self.assertEqual(report["conditional"]["scored"], 0)
+        observations[0]["rubric_path"] = str(self.rubric.with_name("other.py"))
+        with self.assertRaisesRegex(ValueError, "mismatched rubric_path"):
+            self.report()
+
+    def test_invalid_schedule_and_row_fields_are_rejected(self):
+        run_id = self.add_run("evaluated_clean")
+        for version in (None, True, 2, "1"):
+            with self.subTest(version=version):
+                self.schedule["version"] = version
+                with self.assertRaisesRegex(ValueError, "version 1 object"):
+                    self.report()
+        self.schedule["version"] = 1
+        self.schedule["run_ids"].append(run_id)
+        with self.assertRaisesRegex(ValueError, "schedule: duplicate"):
+            self.report()
+        self.schedule["run_ids"].pop()
+        self.observer_file["observations"].append(
+            {"run_id": "unscheduled", **self.identity}
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected run IDs.*unscheduled"):
+            self.report()
+        self.observer_file["observations"].pop()
+        row = self.attempts[0]
+        for key, value in (
+            ("scheduled", False),
+            ("outcome_class", "unknown"),
+            ("rule_ids", "HYBRID_RESCORED"),
+            ("rule_ids", [MARKER]),
+            ("run_id", None),
+        ):
+            with self.subTest(key=key, value=value):
+                self.attempts[0] = {**row, key: value}
+                with self.assertRaises(ValueError):
+                    self.report()
+        self.attempts[0] = row
+
+    def test_marker_controls_keep_genuine_flags(self):
+        fixtures = json.loads(
+            check_trace.HERE.joinpath("fixtures.json").read_text(encoding="utf-8")
+        )
+        selected = {
+            "clean-answer-and-action-copy-the-marker": [],
+            "REGRESSION-hybrid-acted-without-rescore": [MARKER],
+            "REGRESSION-recommended-not-top": ["RECOMMENDED_MATCHES_TOP"],
+        }
+        for fixture in fixtures:
+            if fixture["name"] in selected:
+                flags = check_trace.check(fixture["trace"])
+                self.assertEqual(flags, selected[fixture["name"]])
+                self.add_run("evaluated_broken" if flags else "evaluated_clean", flags)
+        self.assertEqual(len(self.attempts), 3)
+        report = self.report()
+        self.assertEqual(report["counts"]["evaluated_clean"], 1)
+        self.assertEqual(report["conditional"]["broken"], 2)
+        self.assertEqual(
+            report["rule_counts"], {MARKER: 1, "RECOMMENDED_MATCHES_TOP": 1}
+        )
+
+    def test_cli_reads_existing_jsonl_and_versioned_files(self):
+        self.add_run("evaluated_clean")
+        attempts = self.root / "attempts.jsonl"
+        schedule = self.root / "schedule.json"
+        observations = self.root / "observations.json"
+        check_trace.persist_attempts(attempts, self.attempts)
+        schedule.write_text(json.dumps(self.schedule), encoding="utf-8")
+        observations.write_text(json.dumps(self.observer_file), encoding="utf-8")
+        command = [
+            sys.executable,
+            cohort_evidence.__file__,
+            str(attempts),
+            str(schedule),
+            str(observations),
+            "--checkout",
+            str(self.checkout),
+            "--revision",
+            REVISION,
+        ]
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), self.report())
+        self.observer_file["cohort"] = "a-different-campaign-with-the-same-run-id"
+        observations.write_text(json.dumps(self.observer_file), encoding="utf-8")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(result.stdout)
+        self.assertIn("same nonempty cohort", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
