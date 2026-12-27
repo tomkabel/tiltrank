@@ -64,20 +64,45 @@ def reviewed_revision():
     }
 
 
+def session_command(line):
+    """Map a line typed at an agent's prompt to the CLI command it runs, or None.
+
+    `!cmd` is the shell escape of Claude Code, Codex and Pi. Hermes has none, so
+    its route asks the agent to "Run `cmd`". `/plugin` and `/skills` take the
+    same subcommands as `claude plugin` and `hermes skills`.
+    """
+    if line.startswith("!"):
+        return line[1:].lstrip()
+    asked = re.fullmatch(r"Run `([^`]+)`", line)
+    if asked:
+        return asked.group(1)
+    for slash, cli in (("/plugin ", "claude plugin "), ("/skills ", "hermes skills ")):
+        if line.startswith(slash):
+            return cli + line[len(slash):]
+    return None
+
+
 def snippets(text):
-    """Extract shell and inline code beginning with an installer CLI."""
+    """Extract shell, in-session and inline code that runs an installer CLI."""
     fenced = False
     shell = False
+    session = False
     for line in text.splitlines():
         if line.startswith("```"):
             if not fenced:
                 shell = line[3:].strip() in ("sh", "bash", "shell", "powershell", "pwsh")
+                session = line[3:].strip() == "text"
             else:
-                shell = False
+                shell = session = False
             fenced = not fenced
             continue
+        if session:
+            command = session_command(line.strip())
+            if command and COMMAND.match(command):
+                yield command
+            continue
         candidates = [line.strip()] if fenced and shell else re.findall(r"`([^`\n]+)`", line) if not fenced else []
-        for candidate in candidates:
+        for candidate in (session_command(c) or c for c in candidates):
             for part in re.split(r"\s*(?:&&|\|\||;)\s*", candidate):
                 if COMMAND.match(part):
                     yield part

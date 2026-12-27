@@ -38,9 +38,7 @@ class InstallDocsGateTest(unittest.TestCase):
 
     def test_bad_installer_subcommand(self):
         self.assertTrue(
-            gate.check_commands(
-                "```sh\npi nonexistent\n```", self.snapshot, self.help, self.version
-            )
+            gate.check_commands("```sh\npi nonexistent\n```", self.snapshot, self.help)
         )
 
     def test_bad_installer_flag(self):
@@ -49,39 +47,50 @@ class InstallDocsGateTest(unittest.TestCase):
                 "```sh\npi install x --nonexistent\n```",
                 self.snapshot,
                 self.help,
-                self.version,
             )
         )
 
     def test_bad_skills_flag(self):
         self.assertTrue(
             gate.check_commands(
-                "```sh\nnpx skills@" + self.version + " list --nonexistent\n```",
+                "```sh\nnpx skills list --nonexistent\n```",
                 self.snapshot,
                 self.help,
-                self.version,
             )
         )
 
-    def test_wrong_version(self):
+    def test_pinned_version(self):
         self.assertTrue(
             gate.check_commands(
                 "```sh\nnpx skills@0.0.0 list\n```",
                 self.snapshot,
                 self.help,
-                self.version,
             )
         )
 
+    def test_session_commands_are_checked(self):
+        for line in (
+            "!pi nonexistent",
+            "!npx skills list --nonexistent",
+            "!npx skills@1.11.0 list",
+            "/plugin nonexistent x",
+            "/skills nonexistent x",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(
+                    gate.check_commands(
+                        "```text\n" + line + "\n```", self.snapshot, self.help
+                    )
+                )
+
     def test_unbalanced_quote_is_reported_and_checking_continues(self):
         errors = gate.check_commands(
-            "```sh\nnpx skills@" + self.version + ' add "foo\npi nonexistent\n```',
+            '```sh\nnpx skills add "foo\npi nonexistent\n```',
             self.snapshot,
             self.help,
-            self.version,
         )
         self.assertEqual(len(errors), 2, errors)
-        self.assertTrue(errors[0].startswith("npx skills@"), errors)
+        self.assertTrue(errors[0].startswith("npx skills "), errors)
         self.assertIn("cannot parse command", errors[0])
         self.assertTrue(errors[1].startswith("pi nonexistent: "), errors)
 

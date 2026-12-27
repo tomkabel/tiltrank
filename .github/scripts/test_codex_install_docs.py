@@ -1,6 +1,5 @@
 """Independent documentation contract for the Codex installation route."""
 
-import json
 from pathlib import Path
 import re
 import shlex
@@ -10,9 +9,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 GUIDE = (ROOT / "docs/install.md").read_text(encoding="utf-8")
-PIN = json.loads((ROOT / ".github/install-matrix.json").read_text(encoding="utf-8"))[
-    "skills"
-]["version"]
 
 
 def section(text, heading):
@@ -34,12 +30,14 @@ def codex_route(text):
 
 
 def shell_commands(text):
+    """Commands typed in a Codex session with its `!` shell escape."""
     commands = []
-    blocks = re.findall(
-        r"(?ms)^\s*```(?:sh|bash|shell|console)\s*\n(.*?)^\s*```\s*$", text
-    )
+    blocks = re.findall(r"(?ms)^\s*```text\s*\n(.*?)^\s*```\s*$", text)
     for block in blocks:
         for line in re.sub(r"\\\s*\n", " ", block).splitlines():
+            if not line.startswith("!"):
+                continue
+            line = line[1:]
             try:
                 tokens = shlex.split(line, comments=True)
             except ValueError:
@@ -53,10 +51,7 @@ def skills_commands(commands, action):
     return [
         cmd
         for cmd in commands
-        if len(cmd) >= 3
-        and cmd[0] == "npx"
-        and re.fullmatch(r"skills@[^\s]+", cmd[1])
-        and cmd[2] == action
+        if len(cmd) >= 3 and cmd[0] == "npx" and cmd[1] == "skills" and cmd[2] == action
     ]
 
 
@@ -83,7 +78,7 @@ def valid_add(cmd):
         if any(arg.startswith(name + "=") for name in ("--skill", "--agent")):
             index += 1
             continue
-        if arg in {"--copy", "--project"}:
+        if arg in {"-g", "--global", "-y", "--yes"}:
             index += 1
             continue
         positional.append(arg)
@@ -92,7 +87,8 @@ def valid_add(cmd):
         positional == ["tomkabel/tiltrank"]
         and option_values(args, ("--skill", "-s")) == ["tiltrank"]
         and option_values(args, ("--agent", "-a")) == ["codex"]
-        and "--copy" in args
+        and bool({"-g", "--global"} & set(args))
+        and bool({"-y", "--yes"} & set(args))
     )
 
 
@@ -100,7 +96,7 @@ def inline_commands(text):
     commands = []
     for code in re.findall(r"`([^`\n]+)`", text):
         try:
-            commands.append(shlex.split(code))
+            commands.append(shlex.split(code.removeprefix("!")))
         except ValueError:
             continue
     return commands
@@ -125,7 +121,7 @@ class CodexInstallDocs(unittest.TestCase):
         )
         self.assertTrue(
             all(valid_add(cmd) for cmd in adds),
-            "Codex add must use tomkabel/tiltrank, only --skill tiltrank and --agent codex, --copy, project scope, and no -y",
+            "Codex add must use tomkabel/tiltrank, only --skill tiltrank and --agent codex, global scope, and -y",
         )
 
     def test_readme_codex_list(self):
@@ -158,7 +154,7 @@ class CodexInstallDocs(unittest.TestCase):
         )
         self.assertTrue(
             all(valid_add(cmd) for cmd in adds),
-            "Codex guide add must target only tiltrank and codex in project copy mode without -y",
+            "Codex guide add must target only tiltrank and codex, globally, with -y",
         )
         lists = skills_commands(commands, "list")
         self.assertTrue(
@@ -183,12 +179,12 @@ class CodexInstallDocs(unittest.TestCase):
         self.assertRegex(
             self.guide,
             r"(?is)(?:codex.{0,180}(?:discover|load|find|read)[\w]*.{0,180}\.agents/skills|\.agents/skills.{0,180}(?:discover|load|find|read)[\w]*.{0,180}codex)",
-            "install guide must explain Codex discovers repository .agents/skills",
+            "install guide must explain Codex discovers user skills in ~/.agents/skills",
         )
         self.assertRegex(
             self.guide,
-            r"(?i)\b(?:repo(?:sitory)?|project)\b",
-            "Codex discovery must identify the repository scope",
+            r"~/\.agents/skills",
+            "Codex discovery must identify the user scope",
         )
 
     def test_guide_node_requirement(self):
@@ -210,7 +206,7 @@ class CodexInstallDocs(unittest.TestCase):
                     f"Codex guide must provide npx skills {action} guidance",
                 )
 
-    def test_codex_npx_pins_match_matrix(self):
+    def test_codex_npx_is_unpinned(self):
         for name, route in (("README", self.quick), ("install guide", self.guide)):
             with self.subTest(document=name):
                 commands = shell_commands(route) + inline_commands(route)
@@ -220,11 +216,11 @@ class CodexInstallDocs(unittest.TestCase):
                     if len(cmd) > 1 and cmd[0] == "npx" and cmd[1].startswith("skills")
                 ]
                 self.assertTrue(
-                    npx, f"{name} Codex route must include pinned npx skills commands"
+                    npx, f"{name} Codex route must include npx skills commands"
                 )
                 self.assertTrue(
-                    all(cmd[1] == f"skills@{PIN}" for cmd in npx),
-                    f"{name} Codex npx skills pin must match .github/install-matrix.json ({PIN})",
+                    all(cmd[1] == "skills" for cmd in npx),
+                    f"{name} Codex route must not pin the npx skills version",
                 )
 
 

@@ -65,7 +65,7 @@ def check_paths(text, root=ROOT):
     ]
 
 
-def check_commands(text, snapshot, skills_help, version):
+def check_commands(text, snapshot, skills_help):
     errors = []
     tools = snapshot["tools"]
     text = re.sub(r"(?m)^(\s*)DISABLE_TELEMETRY=1\s+", r"\1", text)
@@ -78,8 +78,8 @@ def check_commands(text, snapshot, skills_help, version):
             errors.append(command + ": cannot parse command (" + str(exc) + ")")
             continue
         if words[0] == "npx":
-            if words[1] != "skills@" + version:
-                errors.append(command + ": package pin differs from matrix")
+            if words[1] != "skills":
+                errors.append(command + ": npx skills must not pin a version")
                 continue
             if len(words) < 3 or not re.search(
                 r"(?m)^\s*" + re.escape(words[2]) + r"(?:\s|,)", skills_help
@@ -163,7 +163,7 @@ def main():
         for check in (
             check_context(text),
             check_paths(text),
-            check_commands(text, snapshot, help_text, version),
+            check_commands(text, snapshot, help_text),
             check_parsers(text, mode),
         ):
             errors.extend(doc + ": " + error for error in check)

@@ -90,8 +90,8 @@ class InstallClaimsTest(unittest.TestCase):
         self.assertEqual(list(claims.snippets(text)), ["hermes skills list", "pi list", "claude plugin list"])
 
     def test_shell_and_inline_commands(self):
-        markdown = "`pi list`\n```sh\nclaude plugin list\n```\n```text\npi remove x\n```"
-        self.assertEqual(list(claims.snippets(markdown)), ["pi list", "claude plugin list"])
+        markdown = "`pi list`\n```sh\nclaude plugin list\n```\n```text\npi remove x\n!pi list\n/plugin list\nRun `npx skills list`\n/reload\n```"
+        self.assertEqual(list(claims.snippets(markdown)), ["pi list", "claude plugin list", "pi list", "claude plugin list", "npx skills list"])
 
 
 if __name__ == "__main__":
