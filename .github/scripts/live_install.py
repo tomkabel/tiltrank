@@ -384,7 +384,7 @@ class Route:
             self.home = self.runner_profile()
         self.project = self.base / "consumer project"
         self.checkout = self.base / "reviewed checkout"
-        self.trial_home = self.base / "trial home"
+        self.trial_home = None
         self.project.mkdir(parents=True)
         self.home.mkdir(exist_ok=True)
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
@@ -661,7 +661,10 @@ class Route:
             self.command(clone)
             self.command(["git", "checkout", "-q", self.sha])
         if self.route == "hermes-trial":
-            self.trial_home.mkdir(exist_ok=True)
+            if not repeat:
+                # A new folder per trial, as `mktemp -d` in the guide. The old one
+                # is only left behind: Hermes can still have files open in it.
+                self.trial_home = Path(tempfile.mkdtemp("", "trial ", self.base))
             self.env["HERMES_HOME"] = str(self.trial_home)
         if self.cell["scope"] == "session":
             self.launch = self.cell["install"][0][1:]
@@ -680,7 +683,6 @@ class Route:
         for argv in self.cell["remove"]:
             self.command(argv)
         if self.route == "hermes-trial":
-            shutil.rmtree(self.trial_home)
             del self.env["HERMES_HOME"]
         if self.route == "claude-gh":  # gh has no removal command
             shutil.rmtree(self.folder / "skills/tiltrank")
