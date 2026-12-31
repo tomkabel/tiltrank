@@ -37,6 +37,8 @@ python3 docs/demo/test_demo_contract.py    # README hero lines are real rubric o
 python3 docs/demo/check_raster.py          # OCR legibility of the hero PNGs at README/phone size (local only: magick + tesseract)
 python3 .github/scripts/stdlib_only.py     # no import outside the stdlib, dynamic imports included
 python3 .github/scripts/test_stdlib_only.py   # the import checker itself catches every shape
+python3 .github/scripts/test_live_install.py           # install runner against a fake pi, one fault at a time
+python3 .github/scripts/test_live_install_receipts.py  # receipt judge: per-route results, release tags need the full matrix
 ruff check --select E4,E7,E9,F $S .github/scripts   # lint, same rule set as CI
 ruff format --check $S .github/scripts docs/demo   # formatting, CI pins ruff==0.17.3 (`uvx ruff@0.17.3 ...` if not installed)
 claude plugin validate . --strict       # marketplace manifest (CI)
@@ -79,6 +81,7 @@ CI (`.github/workflows/test.yml`) runs on Python 3.10 and 3.13, on Linux and Win
 - **A new check_trace rule** goes in `check_trace.RULES` with the exact SKILL.md sentence that states it. `test_skill_contract.py` fails otherwise, and also fails if no fixture goes red when the rule's `bad.append` is deleted.
 - **No dependencies**: no `requirements.txt`, `pyproject.toml`, or vendored packages.
 - Changing scoring/protocol semantics usually means touching `SKILL.md`, `rubric.py`, and `check_trace.py` together — a rule only in prose isn't enforced, a rule only in code isn't followed.
+- Install commands live in `docs/install.md` and `.github/live-install-matrix.json`; a test keeps them equal. `live-install.yml` runs them against published `main`, so to test a runner change use `gh workflow run live-install.yml --ref <branch>`. Never mark an untested route as passed or fail one on purpose: it is "pending" in the summary.
 - Harness install quirks (Hermes and pi don't follow symlinked skill dirs for discovery) are documented in `README.md` under Quick start and in `docs/porting-hermes-pi.md`. `PLAN.md` is design history, not a task list.
 
 ## graphify

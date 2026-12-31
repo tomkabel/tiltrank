@@ -1,0 +1,82 @@
+{
+  "tested": "2026-12-31",
+  "core": {
+    "routes": ["pi", "claude", "codex", "hermes"],
+    "os": ["linux", "macos", "windows"]
+  },
+  "tools": {
+    "pi": {
+      "npm": "@earendil-works/pi-coding-agent",
+      "version": "1.12.0",
+      "digest": "a5fc1fe385c0860780dac88ae5cd94282b099ec5da7ee397b11582de5713bf12"
+    },
+    "claude": {
+      "npm": "@anthropic-ai/claude-code",
+      "version": "2.1.358",
+      "digest": "8c491c68645552103b19e25fd00d91250093c1b658503db0d6de2b71d83004ae"
+    },
+    "codex": {
+      "npm": "@openai/codex",
+      "version": "0.180.0",
+      "digest": "e901cbeba1224d545f653b84c7e15c105f0d20e249834c0ab6e525b0cbac6524"
+    },
+    "skills": {
+      "npm": "skills",
+      "version": "1.13.1",
+      "digest": "b18818a543e48f9c6beb51e9417335cbefb2e4ba268bd7ceacf7fe0d3848a554"
+    },
+    "hermes": {
+      "git": "https://github.com/NousResearch/hermes-agent",
+      "version": "1.1.2",
+      "digest": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66"
+    }
+  },
+  "cells": [
+    {
+      "route": "pi",
+      "os": "linux",
+      "scope": "user",
+      "tools": ["pi"],
+      "install": [["pi", "install", "git:github.com/tomkabel/tiltrank"]],
+      "remove": [["pi", "remove", "git:github.com/tomkabel/tiltrank"]]
+    },
+    {
+      "route": "claude",
+      "os": "linux",
+      "scope": "user",
+      "tools": ["claude"],
+      "install": [
+        ["claude", "plugin", "marketplace", "add", "tomkabel/tiltrank"],
+        ["claude", "plugin", "install", "tiltrank@tiltrank"]
+      ],
+      "remove": [
+        ["claude", "plugin", "uninstall", "tiltrank@tiltrank"],
+        ["claude", "plugin", "marketplace", "remove", "tiltrank"]
+      ]
+    },
+    {
+      "route": "codex",
+      "os": "linux",
+      "scope": "user",
+      "tools": ["codex", "skills"],
+      "install": [
+        ["npx", "skills", "add", "tomkabel/tiltrank", "--skill", "tiltrank", "--agent", "codex", "-g", "-y"]
+      ],
+      "remove": [
+        ["npx", "skills", "remove", "tiltrank", "-g", "--agent", "codex", "-y"]
+      ]
+    },
+    {
+      "route": "hermes",
+      "os": "linux",
+      "scope": "user",
+      "tools": ["hermes", "skills"],
+      "install": [
+        ["npx", "skills", "add", "tomkabel/tiltrank", "--skill", "tiltrank", "--agent", "hermes-agent", "-g", "-y"]
+      ],
+      "remove": [
+        ["npx", "skills", "remove", "tiltrank", "-g", "--agent", "hermes-agent", "-y"]
+      ]
+    }
+  ]
+}

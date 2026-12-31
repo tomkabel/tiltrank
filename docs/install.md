@@ -6,19 +6,23 @@ Inspect the skill, scripts and Pi extension before use. Decisions may write `.de
 
 ## Verification status
 
-Published install, repeat and removal are **pending**. Local checks cover the
-package and, where stated, host registration. For each route, verify the
-resolved source revision and the skill a fresh session actually discovers.
-A list entry confirms registration. For an interactive invocation, send the
-queue example using the host command below and look for RabbitMQ to be excluded
-and a choice or clarifying question. [Queue example](../README.md#quick-start) · [Host evidence](porting-hermes-pi.md#discovery-and-invocation-evidence)
+The [live install workflow](https://github.com/tomkabel/tiltrank/actions/workflows/live-install.yml)
+runs the published commands for Pi, Claude Code, Codex and Hermes on Linux. It
+installs, repeats, removes and reinstalls in a scratch home, compares every
+installed skill file with the source commit and runs the scorer. Each run on
+`main` lists the result, commit and tool versions per route in its summary. A
+route is verified only for the commit and versions in a passing run.
 
-At audited commit `9d7c9666911caddc6b6d8de6501c764e922576ee`, the push suite
-passed all nine jobs. The separate scheduled published-install workflow passed
-`local-validation` and failed `published-routes-pending` and `aggregate`
-because published receipts were missing. That workflow reports that it attempted
-no remote installation. Passing the push suite leaves the published gate
-pending. [Push run 49778524527](https://github.com/tomkabel/tiltrank/actions/runs/49778524527) · [Published-install run 50795508608](https://github.com/tomkabel/tiltrank/actions/runs/50795508608) · [Receipt requirements](install-review/live-install.md)
+macOS and Windows are **pending** for every route, as are the GitHub CLI route,
+project-scoped installs and the one-session trials. The workflow calls no model,
+so it does not show that a menu appears or that an agent follows the skill.
+[Reviewed commands and tool versions](../.github/live-install-matrix.json) · [Receipt requirements](install-review/live-install.md)
+
+For your own install, verify the resolved source revision and the skill a fresh
+session actually discovers. A list entry confirms registration. For an
+interactive invocation, send the queue example using the host command below and
+look for RabbitMQ to be excluded and a choice or clarifying question.
+[Queue example](../README.md#quick-start) · [Host evidence](porting-hermes-pi.md#discovery-and-invocation-evidence)
 
 ## Source revisions
 
@@ -54,7 +58,7 @@ Update with `!npx skills update tiltrank -g -y` and remove with `!npx skills rem
 
 To limit the install to one repository, work from that repository and replace `-g` with `--project` in the add command. Then list with `!npx skills list --agent codex`, update with `!npx skills update tiltrank --project -y` and remove with `!npx skills remove tiltrank --agent codex -y`. `list` and `remove` have no project flag; they use the project when `-g` is absent.
 
-Review changes and preserve local edits before updating or removing. Both the installer and the skill source follow upstream; inspect the skill before use. Remote installation and removal have not been qualified; see the verification status above.
+Review changes and preserve local edits before updating or removing. Both the installer and the skill source follow upstream; inspect the skill before use. See the verification status above for what is tested.
 
 ## Pi
 
