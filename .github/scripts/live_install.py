@@ -152,6 +152,21 @@ def install_npm(pin, prefix, latest):
     return {**pin, "version": version, "digest": digest}
 
 
+def newest_release(listing):
+    """(version, commit) of the highest vX.Y.Z tag in `git ls-remote` output."""
+    tags = {}
+    for line in listing.splitlines():
+        sha, ref = line.split("\t")
+        # Hermes also has older date tags such as v2026.9.24; those are not versions.
+        match = re.fullmatch(r"refs/tags/v(\d{1,3})\.(\d+)\.(\d+)(\^\{\})?", ref)
+        # The peeled line of an annotated tag follows it and wins.
+        if match:
+            tags[tuple(map(int, match.groups()[:3]))] = sha
+    require(tags, "no release tag found")
+    newest = max(tags)
+    return ".".join(map(str, newest)), tags[newest]
+
+
 def install_hermes(pin, prefix, latest):
     version, commit = pin["version"], pin["digest"]
     if latest:
@@ -160,15 +175,7 @@ def install_hermes(pin, prefix, latest):
             capture_output=True,
             text=True,
         ).stdout
-        tags = {}
-        for line in out.splitlines():
-            sha, ref = line.split("\t")
-            match = re.fullmatch(r"refs/tags/v(\d+)\.(\d+)\.(\d+)(\^\{\})?", ref)
-            # The peeled line of an annotated tag follows it and wins.
-            if match:
-                tags[tuple(map(int, match.groups()[:3]))] = sha
-        newest = max(tags)
-        version, commit = ".".join(map(str, newest)), tags[newest]
+        version, commit = newest_release(out)
     source = prefix / "hermes-src"
     checked(["git", "init", "-q", str(source)])
     git = ["git", "-C", str(source)]
@@ -487,7 +494,11 @@ def run_route(cell, prefix, ref, sha, expected, context, resolver=resolve):
         "status": "failure",
         "exit_status": 1,
     }
-    with tempfile.TemporaryDirectory(prefix="live-install-") as tmp:
+    # Hermes can still be writing in the background when its command returns, so
+    # a leftover scratch file must not cost the receipt.
+    with tempfile.TemporaryDirectory(
+        prefix="live-install-", ignore_cleanup_errors=True
+    ) as tmp:
         route = Route(cell, prefix, tmp)
         try:
             receipt["resolved_before"] = resolver(ref)

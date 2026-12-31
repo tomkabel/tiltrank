@@ -44,6 +44,11 @@ elif args[0] == "install":
 elif args[0] == "remove":
     if FAULT != "keeps-package":
         shutil.rmtree(package)
+    if FAULT == "still-writing":
+        import subprocess
+        code = "import os,sys,time\\nend=time.time()+3\\nwhile time.time()<end:\\n os.makedirs(sys.argv[1],exist_ok=True); open(sys.argv[1]+'/'+str(time.time_ns()),'w').close()"
+        subprocess.Popen([sys.executable, "-c", code, str(agent / "busy")],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 else:
     menu = str(package / "extensions/tiltrank.ts")
     found = package.exists()
@@ -118,6 +123,23 @@ class RunnerTest(unittest.TestCase):
         moves = iter([SHA, "b" * 40])
         receipt = self.run_fake(resolver=lambda ref: next(moves))
         self.assertIn("moved during", receipt["error"])
+
+    def test_a_host_still_writing_does_not_lose_the_receipt(self):
+        receipt = self.run_fake("still-writing")
+        self.assertEqual(receipt["status"], "success", receipt.get("error"))
+
+    def test_newest_release_ignores_date_tags(self):
+        listing = "\n".join(
+            f"{sha * 40}\trefs/tags/{tag}"
+            for sha, tag in (
+                ("a", "v1.9.0"),
+                ("b", "v1.10.0"),
+                ("c", "v1.10.0^{}"),
+                ("d", "v2026.9.24"),
+                ("e", "v1.11.0-rc1"),
+            )
+        )
+        self.assertEqual(live_install.newest_release(listing), ("1.10.0", "c" * 40))
 
     def test_codex_skill_list(self):
         text = (
