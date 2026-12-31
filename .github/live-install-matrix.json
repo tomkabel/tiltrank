@@ -4,6 +4,16 @@
     "routes": ["pi", "claude", "codex", "hermes"],
     "os": ["linux", "macos", "windows"]
   },
+  "extra": [
+    {
+      "routes": ["claude-gh", "claude-project", "claude-trial", "codex-project", "pi-trial", "hermes-trial"],
+      "os": ["linux", "macos", "windows"]
+    },
+    {
+      "routes": ["pi", "claude", "codex", "hermes"],
+      "os": ["wsl"]
+    }
+  ],
   "tools": {
     "pi": {
       "npm": "@earendil-works/pi-coding-agent",
@@ -29,20 +39,34 @@
       "git": "https://github.com/NousResearch/hermes-agent",
       "version": "1.1.2",
       "digest": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66"
+    },
+    "gh": {
+      "release": "cli/cli",
+      "version": "2.108.0",
+      "digests": {
+        "linux": "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
+        "macos": "1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509",
+        "windows": "fbf16c540c4c167fd0b55da15e52cd62ee47a36bdb54e3092583699eff301ef7"
+      }
     }
   },
   "cells": [
     {
       "route": "pi",
-      "os": ["linux", "macos", "windows"],
+      "os": ["linux", "macos", "windows", "wsl"],
       "scope": "user",
       "tools": ["pi"],
-      "install": [["pi", "install", "git:github.com/tomkabel/tiltrank"]],
-      "remove": [["pi", "remove", "git:github.com/tomkabel/tiltrank"]]
+      "install": [
+        ["pi", "install", "git:github.com/tomkabel/tiltrank"]
+      ],
+      "remove": [
+        ["pi", "remove", "git:github.com/tomkabel/tiltrank"]
+      ],
+      "host": "pi"
     },
     {
       "route": "claude",
-      "os": ["linux", "macos", "windows"],
+      "os": ["linux", "macos", "windows", "wsl"],
       "scope": "user",
       "tools": ["claude"],
       "install": [
@@ -52,11 +76,12 @@
       "remove": [
         ["claude", "plugin", "uninstall", "tiltrank@tiltrank"],
         ["claude", "plugin", "marketplace", "remove", "tiltrank"]
-      ]
+      ],
+      "host": "claude"
     },
     {
       "route": "codex",
-      "os": ["linux", "macos", "windows"],
+      "os": ["linux", "macos", "windows", "wsl"],
       "scope": "user",
       "tools": ["codex", "skills"],
       "install": [
@@ -64,11 +89,12 @@
       ],
       "remove": [
         ["npx", "skills", "remove", "tiltrank", "-g", "--agent", "codex", "-y"]
-      ]
+      ],
+      "host": "codex"
     },
     {
       "route": "hermes",
-      "os": ["linux", "macos", "windows"],
+      "os": ["linux", "macos", "windows", "wsl"],
       "scope": "user",
       "tools": ["hermes", "skills"],
       "install": [
@@ -76,7 +102,79 @@
       ],
       "remove": [
         ["npx", "skills", "remove", "tiltrank", "-g", "--agent", "hermes-agent", "-y"]
+      ],
+      "host": "hermes"
+    },
+    {
+      "route": "claude-gh",
+      "host": "claude",
+      "os": ["linux", "macos", "windows"],
+      "scope": "project",
+      "tools": ["claude", "gh"],
+      "install": [
+        ["gh", "skill", "install", "tomkabel/tiltrank", "tiltrank", "--agent", "claude-code", "--scope", "project", "--pin", "COMMIT_SHA"]
+      ],
+      "remove": [],
+      "repeat_refused": "skills already installed"
+    },
+    {
+      "route": "claude-project",
+      "host": "claude",
+      "os": ["linux", "macos", "windows"],
+      "scope": "project",
+      "tools": ["claude", "skills"],
+      "install": [
+        ["npx", "skills", "add", "tomkabel/tiltrank", "--skill", "tiltrank", "--agent", "claude-code", "--project", "-y"]
+      ],
+      "remove": [
+        ["npx", "skills", "remove", "tiltrank", "--agent", "claude-code", "-y"]
       ]
+    },
+    {
+      "route": "claude-trial",
+      "host": "claude",
+      "os": ["linux", "macos", "windows"],
+      "scope": "session",
+      "tools": ["claude"],
+      "install": [
+        ["claude", "--plugin-dir", "./skills"]
+      ],
+      "remove": []
+    },
+    {
+      "route": "codex-project",
+      "host": "codex",
+      "os": ["linux", "macos", "windows"],
+      "scope": "project",
+      "tools": ["codex", "skills"],
+      "install": [
+        ["npx", "skills", "add", "tomkabel/tiltrank", "--skill", "tiltrank", "--agent", "codex", "--project", "-y"]
+      ],
+      "remove": [
+        ["npx", "skills", "remove", "tiltrank", "--agent", "codex", "-y"]
+      ]
+    },
+    {
+      "route": "pi-trial",
+      "host": "pi",
+      "os": ["linux", "macos", "windows"],
+      "scope": "session",
+      "tools": ["pi"],
+      "install": [
+        ["pi", "-e", "git:github.com/tomkabel/tiltrank"]
+      ],
+      "remove": []
+    },
+    {
+      "route": "hermes-trial",
+      "host": "hermes",
+      "os": ["linux", "macos", "windows"],
+      "scope": "trial home",
+      "tools": ["hermes", "skills"],
+      "install": [
+        ["npx", "skills", "add", "tomkabel/tiltrank", "--skill", "tiltrank", "--agent", "hermes-agent", "-g", "-y", "--copy", "--no-lockfile"]
+      ],
+      "remove": []
     }
   ]
 }

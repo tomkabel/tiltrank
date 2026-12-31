@@ -22,9 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [linux, macos, windows]
-        route: [pi, claude, codex, hermes]
+        host: [pi, claude, codex, hermes]
     env:
-      ROUTE: ${{ matrix.route }}
+      HOST: ${{ matrix.host }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,12 +37,15 @@ jobs:
         with:
           node-version: "24"
       - name: Install uv
-        if: matrix.route == 'hermes'
+        if: matrix.host == 'hermes'
         run: pip install uv
       - name: Install the newest tools
-        run: python .github/scripts/live_install.py tools --latest --route "$ROUTE" --prefix "$RUNNER_TEMP/tools"
+        run: python .github/scripts/live_install.py tools --latest --host "$HOST" --prefix "$RUNNER_TEMP/tools"
       - name: Install, repeat, score, remove, reinstall
+        env:
+          # Read-only, for the GitHub CLI route's API calls only.
+          GH_READ_TOKEN: ${{ matrix.host == 'claude' && github.token || '' }}
         run: |
           sha=$(python .github/scripts/live_install.py resolve --ref refs/heads/main)
-          python .github/scripts/live_install.py run --route "$ROUTE" --prefix "$RUNNER_TEMP/tools" \
-            --ref refs/heads/main --sha "$sha" --out "$RUNNER_TEMP/$ROUTE.json"
+          python .github/scripts/live_install.py run --host "$HOST" --prefix "$RUNNER_TEMP/tools" \
+            --ref refs/heads/main --sha "$sha" --out "$RUNNER_TEMP/receipt"

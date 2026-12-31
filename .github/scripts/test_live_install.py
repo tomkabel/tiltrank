@@ -165,10 +165,10 @@ class RunnerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "x"
             path.write_bytes(b"a\r\n")
-            lf = live_install.sha256(b"a\n")
+            lf = b"a\n"
             for windows in (True, False):
                 with mock.patch.object(live_install, "WINDOWS", windows):
-                    self.assertEqual(live_install.installed_hash(path) == lf, windows)
+                    self.assertEqual(live_install.installed_bytes(path) == lf, windows)
 
     def test_a_real_profile_is_only_used_on_a_clean_ci_machine(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,6 +184,36 @@ class RunnerTest(unittest.TestCase):
                     with self.assertRaises(live_install.InstallError):
                         live_install.Route.runner_profile()
 
+    def test_github_cli_metadata_is_the_only_tolerated_change(self):
+        name = "skills/tiltrank/SKILL.md"
+        source = b"---\nname: t\ndescription: d\nversion: 1\n---\n\n# Body\n---\nmore\n"
+        gh = b"---\ndescription: d\nmetadata:\n    github-ref: x\nname: t\n---\n# Body\n---\nmore\n"
+
+        def hashes(data, route="claude-gh"):
+            return live_install.file_hashes({name: data}, route)
+
+        self.assertEqual(hashes(source), hashes(gh))
+        self.assertNotEqual(hashes(source, "claude"), hashes(gh, "claude"))
+        for changed in (
+            gh.replace(b"more", b"less"),
+            gh.replace(b"description: d", b"description: e"),
+            gh.replace(b"name: t", b"name: u"),
+        ):
+            self.assertNotEqual(hashes(source), hashes(changed))
+
+    def test_only_gh_gets_the_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("gh", "other"):
+                tool = Path(tmp) / "bin" / name
+                tool.parent.mkdir(exist_ok=True)
+                tool.write_text('#!/bin/sh\necho "[$GH_TOKEN$GH_READ_TOKEN]"\n')
+                tool.chmod(0o755)
+            cell = live_install.find_cell("claude-gh", "linux")
+            with mock.patch.dict(os.environ, {"GH_READ_TOKEN": "tok"}):
+                route = live_install.Route(cell, tmp, Path(tmp) / "base", SHA)
+                self.assertEqual(route.command(["gh"]).strip(), "[tok]")
+                self.assertEqual(route.command(["other"]).strip(), "[]")
+
     def test_codex_skill_list(self):
         text = (
             "- `r0` = `/h/.agents/skills`\n- unrelated: x (file: r0/unrelated/SKILL.md)\n"
@@ -197,23 +227,34 @@ class RunnerTest(unittest.TestCase):
 class ContractTest(unittest.TestCase):
     def test_commands_are_the_documented_ones(self):
         guide = (ROOT / "docs/install.md").read_text(encoding="utf-8")
+        # Project installs are documented as this change to the global command.
+        rule = "replace `-g` with `--project` in the add command"
+        self.assertEqual(guide.count(rule), 2)
         for cell in live_install.load_matrix()[1]:
             for argv in cell["install"] + cell["remove"]:
+                argv = ["-g" if word == "--project" else word for word in argv]
                 line = " ".join(argv)
+                if cell["route"] == "claude-trial":
+                    line = "claude --plugin-dir ./skills"
                 # The guide shows Claude's in-session form of the same command.
                 line = re.sub(r"^claude plugin ", "/plugin ", line)
                 with self.subTest(line=line):
-                    self.assertRegex(guide, re.escape(line) + r"(?=[`\n])")
+                    self.assertRegex(guide, re.escape(line) + r"(?=[`\n]| &&)")
 
-    def test_workflows_run_every_reviewed_route(self):
-        core, cells = live_install.load_matrix()
-        self.assertEqual(
-            {(c["route"], c["os"]) for c in cells},
-            {(r, o) for r in core["routes"] for o in core["os"]},
-        )
+    def test_every_listed_route_has_a_cell_and_a_job(self):
+        scope, cells = live_install.load_matrix()
+        listed = {
+            (route, system)
+            for part in (scope["core"], *scope["extra"])
+            for route in part["routes"]
+            for system in part["os"]
+        }
+        self.assertEqual({(c["route"], c["os"]) for c in cells}, listed)
+        hosts = list(dict.fromkeys(c["host"] for c in cells))
         for text in (WORKFLOW, DRIFT):
-            self.assertIn(f"route: [{', '.join(core['routes'])}]", text)
-            self.assertIn(f"os: [{', '.join(core['os'])}]", text)
+            self.assertIn(f"host: [{', '.join(hosts)}]", text)
+            self.assertIn(f"os: [{', '.join(scope['core']['os'])}]", text)
+        self.assertIn(f"for host in {' '.join(hosts)}; do", WORKFLOW)
 
     def test_status_is_computed_never_hard_coded(self):
         for text in (WORKFLOW, DRIFT):
@@ -221,6 +262,8 @@ class ContractTest(unittest.TestCase):
             self.assertNotIn("continue-on-error", text)
             self.assertNotIn("pull_request_target", text)
             self.assertNotIn("secrets.", text)
+            # The read-only token reaches the runner under a name no host CLI reads.
+            self.assertNotRegex(text, r"\b(GH|GITHUB)_TOKEN\b")
             for action in re.findall(r"uses: (\S+)", text):
                 self.assertRegex(action, r"@[0-9a-f]{40}$")
         self.assertIn("live_install_receipts.py receipts", WORKFLOW)
