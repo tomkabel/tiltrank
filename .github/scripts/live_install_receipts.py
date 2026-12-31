@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
-"""Validate observations against a trusted run matrix; publication stays pending.
+"""Check install receipts against the reviewed matrix, one route and OS at a time.
 
-JSON alone cannot prove provenance. The matrix, context and observations must
-come from a trusted workflow; no published receipt producer exists yet.
+A route passes only on a receipt from this run that matches the reviewed tools
+and commands and whose loaded files equal the source commit. Route and OS pairs
+with no reviewed cell stay pending: allowed on main, an error on a release tag.
+
+JSON alone cannot prove provenance. Receipts must come from this workflow run.
 """
 
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
+import live_install
+
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+COUNTS = {"initial": 0, "install": 1, "repeat": 1, "remove": 0, "reinstall": 1}
+PI, SCORER = live_install.PI, live_install.SCORER
 
 
 class ReceiptError(ValueError):
@@ -25,176 +33,243 @@ def require(condition, message):
         raise ReceiptError(message)
 
 
-def validate(matrix, receipts, context):
-    require(type(matrix) is list and matrix, "empty matrix")
-    require(type(receipts) is list and type(context) is dict, "invalid input")
-    sha = context.get("sha")
+def same(value, expected):
+    """Equality that does not accept True for 1."""
+    return value == expected and all(
+        type(value[k]) is type(v) for k, v in expected.items()
+    )
+
+
+def check_context(context):
+    require(type(context) is dict, "invalid context")
+    sha, event, ref = (context.get(k) for k in ("sha", "event", "ref"))
     require(type(sha) is str and SHA.fullmatch(sha), "invalid source SHA")
-    event, ref = context.get("event"), context.get("ref")
     require(event in {"push", "workflow_dispatch", "schedule"}, "untrusted event")
+    require(type(ref) is str, "untrusted ref")
+    if ref == "refs/heads/main":
+        kind = "main"
+    elif re.fullmatch(r"refs/tags/.+", ref):
+        kind = "release"
+    else:
+        # A manual run of a branch tries out a changed runner. Never evidence.
+        require(
+            event == "workflow_dispatch" and re.fullmatch(r"refs/heads/.+", ref),
+            "untrusted ref",
+        )
+        kind = "rehearsal"
     require(
-        ref == "refs/heads/main"
-        or (
-            event == "push"
-            and type(ref) is str
-            and ref.startswith("refs/tags/")
-            and len(ref) > 10
-        ),
-        "untrusted ref",
-    )
-    require(
-        context.get("resolved_before") == sha and context.get("resolved_after") == sha,
-        "source moved or unresolved",
-    )
-    url = context.get("run_url")
-    require(
-        type(url) is str
+        type(context.get("run_url")) is str
         and re.fullmatch(
-            r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs/[0-9]+", url
+            r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs/[0-9]+",
+            context["run_url"],
         ),
         "invalid run URL",
     )
-    expected = {}
-    for cell in matrix:
-        require(type(cell) is dict, "invalid matrix cell")
-        key = tuple(cell.get(k) for k in ("route", "os", "version"))
+    return kind
+
+
+def check_matrix(core, cells):
+    require(type(cells) is list and cells, "empty matrix")
+    reviewed = {}
+    for cell in cells:
+        key = (cell.get("route"), cell.get("os"))
         require(all(type(x) is str and x for x in key), "invalid matrix identity")
-        require(key not in expected, "duplicate matrix cell")
+        require(key not in reviewed, "duplicate matrix cell")
         require(
-            type(cell.get("digest")) is str and DIGEST.fullmatch(cell["digest"]),
-            "invalid tool digest",
+            type(cell.get("tools")) is dict
+            and cell["tools"]
+            and all(
+                type(t.get("version")) is str
+                and (SHA if "git" in t else DIGEST).fullmatch(t.get("digest", ""))
+                for t in cell["tools"].values()
+            ),
+            "invalid tool pin",
         )
-        require(
-            type(cell.get("argv")) is list
-            and cell["argv"]
-            and all(type(x) is str and x for x in cell["argv"]),
-            "invalid reviewed argv",
-        )
+        for action in ("install", "remove"):
+            require(
+                type(cell.get(action)) is list
+                and cell[action]
+                and all(
+                    type(argv) is list and argv and all(type(x) is str for x in argv)
+                    for argv in cell[action]
+                ),
+                "invalid reviewed commands",
+            )
         require(type(cell.get("scope")) is str and cell["scope"], "missing scope")
-        expected[key] = cell
+        reviewed[key] = cell
+    wanted = {(r, o) for r in core["routes"] for o in core["os"]}
+    require(set(reviewed) <= wanted, "matrix cell outside the core routes")
+    return reviewed, sorted(wanted - set(reviewed))
+
+
+def check_receipt(cell, receipt, source, context):
+    """Raise unless this receipt proves this cell."""
     require(
-        {(r, o) for r, o, _ in expected}
-        >= {
-            (r, o)
-            for r in ("pi", "claude", "hermes")
-            for o in ("linux", "macos", "windows")
-        },
-        "incomplete core matrix",
+        receipt.get("status") == "success",
+        f"job did not succeed: {receipt.get('error')}",
     )
-    seen = set()
+    require(
+        type(receipt.get("exit_status")) is int and receipt["exit_status"] == 0,
+        "command failed",
+    )
+    for name in ("scope", "tools", "install", "remove"):
+        require(receipt.get(name) == cell[name], "mismatched " + name)
+    for name in ("sha", "event", "ref", "run_url"):
+        require(receipt.get(name) == context[name], "mismatched " + name)
+    require(
+        receipt.get("resolved_before") == context["sha"]
+        and receipt.get("resolved_after") == context["sha"],
+        "source moved or unresolved",
+    )
+    try:
+        stamp, start, end = (
+            dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            for value in (
+                receipt["utc"],
+                context["started_utc"],
+                context["finished_utc"],
+            )
+        )
+        fresh = (
+            all(t.utcoffset() == dt.timedelta(0) for t in (stamp, start, end))
+            and start <= stamp <= end
+        )
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        raise ReceiptError("invalid timestamp") from None
+    require(fresh, "stale receipt")
+    require(
+        type(source) is dict
+        and {
+            f"{live_install.SKILL}/SKILL.md",
+            f"{live_install.SKILL}/scripts/rubric.py",
+        }
+        <= set(source)
+        and all(type(v) is str and DIGEST.fullmatch(v) for v in source.values()),
+        "invalid source hashes",
+    )
+    require(receipt.get("loaded_hashes") == source, "loaded files differ from source")
+    counts = receipt.get("registrations")
+    require(type(counts) is dict and same(counts, COUNTS), "invalid registrations")
+    scorer = receipt.get("scorer")
+    require(type(scorer) is dict and same(scorer, SCORER), "invalid scorer evidence")
+    sentinels = receipt.get("sentinels")
+    require(
+        type(sentinels) is dict and set(sentinels) == {"skill", "package", "external"},
+        "missing sentinels",
+    )
+    for pair in sentinels.values():
+        require(
+            type(pair) is list
+            and len(pair) == 2
+            and type(pair[0]) is str
+            and DIGEST.fullmatch(pair[0])
+            and pair[0] == pair[1],
+            "altered sentinel",
+        )
+    require(receipt.get("semantic_diff") == [], "unexpected semantic diff")
+    if cell["route"] == "pi":
+        found = receipt.get("pi_discovery")
+        require(type(found) is dict and same(found, PI), "invalid pi discovery")
+
+
+def evaluate(core, cells, receipts, sources, context):
+    """Judge every cell on its own. `sources` maps a route to its git hashes."""
+    kind = check_context(context)
+    reviewed, pending = check_matrix(core, cells)
+    require(type(receipts) is list, "invalid receipts")
+    by_key = {}
+    errors = []
     for receipt in receipts:
         require(type(receipt) is dict, "invalid receipt")
-        key = tuple(receipt.get(k) for k in ("route", "os", "version"))
-        require(key in expected and key not in seen, "unexpected or duplicate receipt")
-        seen.add(key)
-        cell = expected[key]
-        for name in ("digest", "argv", "scope"):
-            require(receipt.get(name) == cell[name], "mismatched " + name)
-        for name in ("sha", "event", "ref", "run_url"):
-            require(receipt.get(name) == context.get(name), "mismatched " + name)
-        require(receipt.get("status") == "success", "job did not succeed")
-        require(
-            type(receipt.get("exit_status")) is int and receipt["exit_status"] == 0,
-            "command failed",
-        )
+        key = (receipt.get("route"), receipt.get("os"))
+        if key not in reviewed or key in by_key:
+            errors.append(f"unexpected or duplicate receipt: {key}")
+        by_key[key] = receipt
+    passed, failed = [], {}
+    for key, cell in reviewed.items():
+        name = "/".join(key)
         try:
-            stamp, start, end = (
-                dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-                for value in (
-                    receipt["utc"],
-                    context["started_utc"],
-                    context["finished_utc"],
-                )
-            )
-            require(
-                all(t.utcoffset() == dt.timedelta(0) for t in (stamp, start, end))
-                and start <= stamp <= end,
-                "stale receipt",
-            )
-        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
-            raise ReceiptError("invalid or stale timestamp") from None
-        source = receipt.get("source_hashes")
-        require(
-            type(source) is dict
-            and set(source) >= {"SKILL.md", "scripts/rubric.py"}
-            and all(type(v) is str and DIGEST.fullmatch(v) for v in source.values())
-            and receipt.get("loaded_hashes") == source
-            and source == cell.get("source_hashes"),
-            "source or loaded hashes differ",
-        )
-        counts = receipt.get("registrations")
-        require(
-            counts
-            == {"initial": 0, "install": 1, "repeat": 1, "remove": 0, "reinstall": 1}
-            and all(type(v) is int for v in counts.values()),
-            "invalid registration counts",
-        )
-        scorer = receipt.get("scorer")
-        require(
-            scorer
-            == {
-                "exit_status": 0,
-                "ranked": 3,
-                "excluded": 1,
-                "first": "Signed cookies",
-                "excluded_label": "Managed auth SaaS",
-                "invalid_score_exit": 1,
-            }
-            and all(
-                type(scorer[k]) is int
-                for k in ("exit_status", "ranked", "excluded", "invalid_score_exit")
-            ),
-            "invalid scorer evidence",
-        )
-        sentinels = receipt.get("sentinels")
-        require(
-            type(sentinels) is dict
-            and set(sentinels) == {"skill", "package", "external"},
-            "missing sentinels",
-        )
-        for pair in sentinels.values():
-            require(
-                type(pair) is list
-                and len(pair) == 2
-                and type(pair[0]) is str
-                and DIGEST.fullmatch(pair[0])
-                and pair[0] == pair[1],
-                "altered sentinel",
-            )
-        require(receipt.get("semantic_diff") == [], "unexpected semantic diff")
-        if key[0] == "pi":
-            discovery = receipt.get("pi_discovery")
-            require(
-                discovery == {"skill": 1, "panel": 1, "tool": 1, "factories": 0}
-                and all(type(v) is int for v in discovery.values()),
-                "invalid pi discovery",
-            )
-    require(seen == set(expected), "missing receipts")
+            require(key in by_key, "missing receipt")
+            check_receipt(cell, by_key[key], sources.get(key[0]), context)
+            passed.append(name)
+        except ReceiptError as exc:
+            failed[name] = str(exc)
+    pending = ["/".join(key) for key in pending]
+    if kind == "release" and pending:
+        errors.append("a release needs every route on every OS: " + ", ".join(pending))
     return {
-        "status": "pending",
-        "validated_cells": len(seen),
-        "sha": sha,
-        "evidence_url": url,
+        "ok": not failed and not errors,
+        "kind": kind,
+        "passed": passed,
+        "failed": failed,
+        "pending": pending,
+        "errors": errors,
+        "sha": context["sha"],
+        "evidence_url": context["run_url"],
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("matrix", "receipts", "context"):
-        parser.add_argument(name, type=Path)
-    args = parser.parse_args()
-    try:
-        result = validate(
-            *(
-                json.loads(p.read_text(encoding="utf-8"))
-                for p in (args.matrix, args.receipts, args.context)
-            )
+def summary(result, cells, finished):
+    label = {
+        "main": "Published install",
+        "release": "Release install",
+        "rehearsal": "Rehearsal, not evidence",
+    }[result["kind"]]
+    tools = {
+        f"{c['route']}/{c['os']}": ", ".join(
+            f"{name} {pin['version']}" for name, pin in c["tools"].items()
         )
-    except (OSError, ValueError, TypeError) as exc:
-        print(f"receipt validation failed: {exc}", file=sys.stderr)
+        for c in cells
+    }
+    rows = [(name, "passed", tools[name]) for name in result["passed"]]
+    rows += [(n, f"FAILED: {why}", tools[n]) for n, why in result["failed"].items()]
+    rows += [(name, "pending", "no runner yet") for name in result["pending"]]
+    lines = [f"## {label}", "", f"Commit `{result['sha']}`, checked {finished}.", ""]
+    lines += ["| Route | Result | Tools |", "|---|---|---|"]
+    for row in rows:
+        cleaned = [re.sub(r"\s+", " ", x).replace("|", "\\|")[:300] for x in row]
+        lines.append("| " + " | ".join(cleaned) + " |")
+    lines += [""] + [f"**{error}**" for error in result["errors"]]
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("receipts", type=Path, help="directory of receipt JSON files")
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--started", required=True)
+    args = parser.parse_args()
+    context = {
+        "sha": args.sha,
+        "event": os.environ.get("GITHUB_EVENT_NAME"),
+        "ref": os.environ.get("GITHUB_REF"),
+        "run_url": live_install.run_url(),
+        "started_utc": args.started,
+        "finished_utc": live_install.utc_now(),
+    }
+    try:
+        core, cells = live_install.load_matrix()
+        receipts = [
+            json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(args.receipts.rglob("*.json"))
+        ]
+        sources = {
+            cell["route"]: live_install.source_hashes(args.sha, cell["route"])
+            for cell in cells
+        }
+        result = evaluate(core, cells, receipts, sources, context)
+    except (OSError, ValueError, TypeError, live_install.InstallError) as exc:
+        print(f"::error::receipt validation failed: {exc}")
         return 1
-    print(json.dumps(result, sort_keys=True))
-    return 0
+    print(json.dumps(result, indent=1))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            out.write(summary(result, cells, context["finished_utc"]))
+    for name, why in result["failed"].items():
+        print(f"::error::{name}: {' '.join(why.split())}")
+    for error in result["errors"]:
+        print(f"::error::{error}")
+    return 0 if result["ok"] else 1
 
 
 if __name__ == "__main__":

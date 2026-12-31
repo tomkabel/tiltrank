@@ -1,0 +1,48 @@
+name: live install drift
+
+# The same routes with the newest host CLIs. A failure here with a green
+# "live install" means an upstream release changed, not this repository.
+# To adopt a newer tool, update .github/live-install-matrix.json in a PR.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '47 4 * * 3'
+
+permissions:
+  contents: read
+
+jobs:
+  newest-tools:
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu' || matrix.os }}-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, macos, windows]
+        route: [pi, claude, codex, hermes]
+    env:
+      ROUTE: ${{ matrix.route }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install uv
+        if: matrix.route == 'hermes'
+        run: pip install uv
+      - name: Install the newest tools
+        run: python .github/scripts/live_install.py tools --latest --route "$ROUTE" --prefix "$RUNNER_TEMP/tools"
+      - name: Install, repeat, score, remove, reinstall
+        run: |
+          sha=$(python .github/scripts/live_install.py resolve --ref refs/heads/main)
+          python .github/scripts/live_install.py run --route "$ROUTE" --prefix "$RUNNER_TEMP/tools" \
+            --ref refs/heads/main --sha "$sha" --out "$RUNNER_TEMP/$ROUTE.json"

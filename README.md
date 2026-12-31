@@ -64,39 +64,43 @@ like *Strong lead*, *Contested*, and *Weak*.
 
 Python 3.10+; Git.
 
+Enter these inside your agent, one line at a time.
+
 **Claude Code:**
 
-```sh
-claude plugin marketplace add tomkabel/tiltrank
-claude plugin install tiltrank@tiltrank
-claude plugin list
+```text
+/plugin marketplace add tomkabel/tiltrank
+/plugin install tiltrank@tiltrank
+/plugin list
 ```
 
 Chat: `/tiltrank:tiltrank`
 
 **Codex:**
 
-```sh
-npx skills@1.11.0 add tomkabel/tiltrank --skill tiltrank --agent codex --project --copy
-npx skills@1.11.0 list --agent codex
+```text
+!npx skills add tomkabel/tiltrank --skill tiltrank --agent codex -g -y
+!npx skills list -g --agent codex
 ```
 
 Chat: `$tiltrank` (Node.js >=22.20; [details](docs/install.md#codex)).
 
+`--agent` also takes `claude-code`, `hermes-agent`, `pi`, `cursor`, `gemini-cli`, `github-copilot`, `opencode`, `openclaw`, `kilo` and [others](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
+
 **Pi:**
 
-```sh
-pi install git:github.com/tomkabel/tiltrank
-pi list
+```text
+!pi install git:github.com/tomkabel/tiltrank
+/reload
 ```
 
 Chat: `/skill:tiltrank`
 
 **Hermes:**
 
-```sh
-hermes skills install tomkabel/tiltrank/skills/tiltrank
-hermes skills list --source hub
+```text
+Run `npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y`
+/reload skills
 ```
 
 Chat: `/tiltrank`
@@ -108,7 +112,7 @@ Look for RabbitMQ to drop out before scoring. You make the final pick.
 <details>
 <summary>Other installers, updates and removal</summary>
 
-The published routes still need matching install receipts. See the guide for
+The guide lists which routes and systems are tested. See it for
 versioned paths, host checks, other routes, migration, updates and removal.
 [Installation guide](docs/install.md)
 

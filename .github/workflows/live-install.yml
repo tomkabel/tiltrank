@@ -1,5 +1,8 @@
-name: live install (pending)
+name: live install
 
+# Pull requests run the offline checks only: the published commands install the
+# default branch, so running them here would say nothing about the PR.
+# To try out a changed runner, dispatch this workflow on the branch.
 on:
   pull_request:
   push:
@@ -12,49 +15,108 @@ on:
 permissions:
   contents: read
 
+# A newer push to main replaces a run that would only report "source moved".
 concurrency:
-  group: live-install-${{ github.event.pull_request.head.sha || github.sha }}
-  cancel-in-progress: false
+  group: live-install-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   local-validation:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      ref: ${{ steps.source.outputs.ref }}
+      started: ${{ steps.source.outputs.started }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Offline receipt validator tests (local only)
-        run: python3 .github/scripts/test_live_install_receipts.py
-
-  published-routes-pending:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Published routes are pending
+      - name: Offline runner and receipt tests
         run: |
-          echo '::notice::Published install receipts are pending trusted route runners and a complete reviewed tool inventory.'
-          echo 'No remote installation or publication was attempted.'
-          exit 1
+          python3 .github/scripts/test_live_install.py
+          python3 .github/scripts/test_live_install_receipts.py
+      - name: Resolve the published source
+        id: source
+        if: github.event_name != 'pull_request'
+        run: |
+          case "$GITHUB_REF" in refs/tags/*) ref=$GITHUB_REF ;; *) ref=refs/heads/main ;; esac
+          sha=$(python3 .github/scripts/live_install.py resolve --ref "$ref")
+          { echo "ref=$ref"; echo "sha=$sha"; echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } | tee -a "$GITHUB_OUTPUT"
+
+  published-route:
+    needs: local-validation
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu' || matrix.os }}-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, macos, windows]
+        route: [pi, claude, codex, hermes]
+    env:
+      ROUTE: ${{ matrix.route }}
+      SOURCE_REF: ${{ needs.local-validation.outputs.ref }}
+      SOURCE_SHA: ${{ needs.local-validation.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install uv
+        if: matrix.route == 'hermes'
+        run: pip install uv==0.14.0
+      - name: Install the pinned tools
+        run: python .github/scripts/live_install.py tools --route "$ROUTE" --prefix "$RUNNER_TEMP/tools"
+      - name: Install, repeat, score, remove, reinstall
+        run: |
+          mkdir -p "$RUNNER_TEMP/receipt"
+          python .github/scripts/live_install.py run --route "$ROUTE" --prefix "$RUNNER_TEMP/tools" \
+            --ref "$SOURCE_REF" --sha "$SOURCE_SHA" --out "$RUNNER_TEMP/receipt/$ROUTE.json"
+      - name: Keep the receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipt-${{ matrix.route }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/receipt
+          overwrite: true
 
   aggregate:
-    if: always()
-    needs: [local-validation, published-routes-pending]
+    if: ${{ !cancelled() }}
+    needs: [local-validation, published-route]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      LOCAL_RESULT: ${{ needs.local-validation.result }}
     steps:
-      - name: Require offline checks and keep live gate pending
+      - name: Require the offline checks
+        run: test "$LOCAL_RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          pattern: receipt-*
+          path: receipts
+      # Reads the receipts, not the job results: a route that was skipped or
+      # died before writing one is a missing receipt, and that fails.
+      - name: Judge every route
+        if: github.event_name != 'pull_request'
         env:
-          LOCAL_RESULT: ${{ needs.local-validation.result }}
-          EVENT: ${{ github.event_name }}
+          SOURCE_SHA: ${{ needs.local-validation.outputs.sha }}
+          STARTED: ${{ needs.local-validation.outputs.started }}
         run: |
-          if [ "$LOCAL_RESULT" != success ]; then
-            echo '::error::Local receipt validator checks did not succeed.'
-            exit 1
-          fi
-          if [ "$EVENT" != pull_request ]; then
-            echo '::error::Published install receipts are missing; live gate remains pending.'
-            exit 1
-          fi
-          echo '::notice::Local checks passed; no published install receipt exists.'
+          mkdir -p receipts
+          python3 .github/scripts/live_install_receipts.py receipts --sha "$SOURCE_SHA" --started "$STARTED"
