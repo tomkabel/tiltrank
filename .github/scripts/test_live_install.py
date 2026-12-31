@@ -170,6 +170,20 @@ class RunnerTest(unittest.TestCase):
                 with mock.patch.object(live_install, "WINDOWS", windows):
                     self.assertEqual(live_install.installed_hash(path) == lf, windows)
 
+    def test_a_real_profile_is_only_used_on_a_clean_ci_machine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            with mock.patch.object(Path, "home", lambda: home):
+                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                    self.assertEqual(live_install.Route.runner_profile(), home)
+                    (home / ".agents").mkdir()
+                    with self.assertRaises(live_install.InstallError):
+                        live_install.Route.runner_profile()
+                    (home / ".agents").rmdir()
+                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+                    with self.assertRaises(live_install.InstallError):
+                        live_install.Route.runner_profile()
+
     def test_codex_skill_list(self):
         text = (
             "- `r0` = `/h/.agents/skills`\n- unrelated: x (file: r0/unrelated/SKILL.md)\n"

@@ -39,7 +39,11 @@ HOSTS = {
     "pi": (".pi/agent", ".pi/agent/settings.json", {"theme": "dark"}),
     "claude": (".claude", ".claude/settings.json", {"env": {"SENTINEL": "1"}}),
     "codex": (".agents", ".agents/.skill-lock.json", None),
-    "hermes": (".hermes", ".agents/.skill-lock.json", None),
+    "hermes": (
+        "AppData/Local/hermes" if WINDOWS else ".hermes",
+        ".agents/.skill-lock.json",
+        None,
+    ),
 }
 # What a correct install shows. The receipt judge uses the same values.
 PI = {"skill": 1, "panel": 1, "tool": 1, "factories": 0}
@@ -118,7 +122,9 @@ def source_hashes(sha, route, root=ROOT):
     require(SHA.fullmatch(sha), "invalid source SHA")
     paths = [SKILL] + ([EXTENSION] if route == "pi" else [])
     data = subprocess.run(
-        ["git", "-C", str(root), "archive", "--format=tar", sha, *paths],
+        # Without the setting, archive on Windows converts to CRLF like checkout.
+        ["git", "-C", str(root), "-c", "core.autocrlf=false", "archive"]
+        + ["--format=tar", sha, *paths],
         check=True,
         capture_output=True,
     ).stdout
@@ -271,7 +277,9 @@ class Route:
         self.prefix = Path(prefix).resolve()
         self.base = Path(base).resolve()
         self.home = self.base / "home with spaces"
-        self.project = self.home / "consumer project"
+        if WINDOWS and self.route == "codex":
+            self.home = self.runner_profile()
+        self.project = self.base / "consumer project"
         self.project.mkdir(parents=True)
         self.steps = []
         root, config, seed = HOSTS[self.route]
@@ -320,6 +328,22 @@ class Route:
                 self.env[name] = str(self.home / folder)
             # Redirected output is otherwise the ANSI code page.
             self.env["PYTHONUTF8"] = "1"
+
+    @staticmethod
+    def runner_profile():
+        """Codex asks Windows for the profile folder, so no variable moves it.
+
+        The route then has to write to the real one. Only a CI machine that is
+        thrown away afterwards, with no agent files yet, is safe for that.
+        """
+        home = Path.home().resolve()
+        require(
+            os.environ.get("GITHUB_ACTIONS") == "true"
+            and not (home / ".agents").exists()
+            and not (home / ".codex").exists(),
+            "codex on Windows needs a disposable CI profile",
+        )
+        return home
 
     def sentinel_hashes(self):
         return {
@@ -457,7 +481,7 @@ class Route:
         table = self.command(["hermes", "skills", "list", "--enabled-only"])
         require(re.search(r"│\s*unrelated\s*│", table), "hermes lost the sentinel")
         rows = len(re.findall(r"│\s*tiltrank\s*│", table))
-        skills = self.home / ".hermes/skills"
+        skills = self.home / HOSTS["hermes"][0] / "skills"
         folders = [path.parent for path in skills.rglob("tiltrank/SKILL.md")]
         require(rows == len(folders), f"hermes lists {rows} of {len(folders)} copies")
         return folders, None
@@ -554,8 +578,9 @@ def run_route(cell, prefix, ref, sha, expected, context, resolver=resolve):
     with tempfile.TemporaryDirectory(
         prefix="live-install-", ignore_cleanup_errors=True
     ) as tmp:
-        route = Route(cell, prefix, tmp)
+        route = None
         try:
+            route = Route(cell, prefix, tmp)
             receipt["resolved_before"] = resolver(ref)
             require(receipt["resolved_before"] == sha, f"{ref} moved before the run")
             route.execute(receipt, expected)
@@ -566,7 +591,7 @@ def run_route(cell, prefix, ref, sha, expected, context, resolver=resolve):
             receipt["error"] = str(exc)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
             receipt["error"] = f"unreadable host output: {exc!r}"
-        receipt["steps"] = route.steps
+        receipt["steps"] = route.steps if route else []
         receipt["utc"] = utc_now()
     return receipt
 
