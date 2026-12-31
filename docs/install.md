@@ -118,14 +118,14 @@ Do not use `/skills install`. Hermes v1.1.1 blocks this skill with a "dangerous"
 
 In Hermes chat, start the prompt with `/tiltrank`. Check that `skill_view` reports the expected directory. To update or remove, send "Run `npx skills update tiltrank -g -y`" or "Run `npx skills remove tiltrank -g --agent hermes-agent -y`", then `/reload skills`.
 
-For a trial, run this in a POSIX shell **instead of** the regular install. It creates a separate home on disk. Configure a provider there for chat. After exiting, discard the printed trial directory when you have saved any records you want. The `-s` flag preloads an installed skill for that session. `HERMES_HOME` does not move the installer's global lock file, so `--no-lockfile` keeps the trial from overwriting your regular `tiltrank` entry there.
+For a trial, run this in a POSIX shell **instead of** the regular install. It creates a separate home on disk. Configure a provider there for chat. After exiting, discard the printed trial directory when you have saved any records you want. The `-s` flag preloads an installed skill for that session. With `HERMES_HOME` set, `-g` installs into the trial home, but the installer's shared `~/.agents/skills` copy and global lock file stay outside it. Keep both extra flags: `--copy` stops a configured symlink mode from overwriting an existing shared `tiltrank`, including local edits, and `--no-lockfile` leaves its lock entry alone.
 
 ```sh
 (
   trial=$(mktemp -d) || exit 1
   export HERMES_HOME="$trial"
   printf '%s\n' "$trial"
-  npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y --no-lockfile &&
+  npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y --copy --no-lockfile &&
     hermes skills list &&
     hermes -s tiltrank
 )
@@ -140,7 +140,7 @@ $previousHome = $env:HERMES_HOME
 try {
     $env:HERMES_HOME = $trial
     Write-Output $trial
-    npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y --no-lockfile
+    npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y --copy --no-lockfile
     if ($LASTEXITCODE -ne 0) { throw "Hermes install failed" }
     hermes skills list
     if ($LASTEXITCODE -ne 0) { throw "Hermes list failed" }
