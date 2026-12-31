@@ -1,11 +1,13 @@
 """Offline tests of the install runner, with a fake pi in place of the real one."""
 
+import errno
 import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import live_install
 
@@ -44,11 +46,6 @@ elif args[0] == "install":
 elif args[0] == "remove":
     if FAULT != "keeps-package":
         shutil.rmtree(package)
-    if FAULT == "still-writing":
-        import subprocess
-        code = "import os,sys,time\\nend=time.time()+3\\nwhile time.time()<end:\\n os.makedirs(sys.argv[1],exist_ok=True); open(sys.argv[1]+'/'+str(time.time_ns()),'w').close()"
-        subprocess.Popen([sys.executable, "-c", code, str(agent / "busy")],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 else:
     menu = str(package / "extensions/tiltrank.ts")
     found = package.exists()
@@ -125,7 +122,16 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("moved during", receipt["error"])
 
     def test_a_host_still_writing_does_not_lose_the_receipt(self):
-        receipt = self.run_fake("still-writing")
+        """Hermes refilled its home during cleanup: "Directory not empty"."""
+        rmdir = os.rmdir
+
+        def busy(path, **kwargs):
+            if str(path).endswith("home with spaces"):
+                raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+            rmdir(path, **kwargs)
+
+        with mock.patch("os.rmdir", busy):
+            receipt = self.run_fake()
         self.assertEqual(receipt["status"], "success", receipt.get("error"))
 
     def test_newest_release_ignores_date_tags(self):
