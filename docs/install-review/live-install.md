@@ -2,9 +2,9 @@
 
 Specification for `.github/workflows/live-install.yml`.
 
-**Implemented** (`.github/scripts/live_install.py`, `live_install_receipts.py`): Pi, Claude marketplace, Codex and Hermes on Linux, with the commands and tool pins in `.github/live-install-matrix.json`. Every route and OS is judged on its own. Pairs without a reviewed cell are reported as pending on `main` and fail a release tag. The newest tools run weekly in `live-install-drift.yml`.
+**Implemented** (`.github/scripts/live_install.py`, `live_install_receipts.py`): Pi, Claude marketplace, Codex and Hermes on Linux, macOS and native Windows, with the commands and tool pins in `.github/live-install-matrix.json`. Every route and OS is judged on its own. Pairs without a reviewed cell are reported as pending on `main` and fail a release tag. The newest tools run weekly in `live-install-drift.yml`.
 
-**Not implemented:** macOS, Windows and WSL, the gh and project-scoped Vercel routes, trial routes, the conflicting-copy profile, menu interaction and a signed release manifest. The rest of this page is the target, not a description of the current job.
+**Not implemented:** WSL, the gh and project-scoped Vercel routes, trial routes, the conflicting-copy profile, menu interaction and a signed release manifest. On Windows, Codex finds its home through the operating system, so that route uses the CI machine's own profile and refuses to run anywhere else. The rest of this page is the target, not a description of the current job.
 
 ## Which claims each run can support
 
