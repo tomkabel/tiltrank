@@ -1247,6 +1247,14 @@ def _claude_cmd(
 CLAUDE_PLUGIN_ROOT = SKILL_DIR.parent
 
 
+class PluginNotLoaded(RuntimeError):
+    """The session ran without this checkout's plugin; keeps what it did."""
+
+    def __init__(self, message: str, events: list[dict]):
+        super().__init__(message)
+        self.events = events
+
+
 def _assert_plugin_loaded(events: list[dict]) -> None:
     """Fail unless the child's init event shows tiltrank from this checkout.
 
@@ -1258,17 +1266,18 @@ def _assert_plugin_loaded(events: list[dict]) -> None:
         None,
     )
     if init is None:
-        raise RuntimeError(
-            "claude driver: no init event, cannot confirm the skill loaded"
+        raise PluginNotLoaded(
+            "claude driver: no init event, cannot confirm the skill loaded", events
         )
     want = CLAUDE_PLUGIN_ROOT.resolve()
     for plugin in init.get("plugins") or []:
         path = plugin.get("path") if isinstance(plugin, dict) else None
         if plugin.get("name") == "tiltrank" and path and Path(path).resolve() == want:
             return
-    raise RuntimeError(
+    raise PluginNotLoaded(
         f"claude driver did not load tiltrank from {want}; "
-        f"plugins: {[p.get('path') for p in init.get('plugins') or [] if isinstance(p, dict)]}"
+        f"plugins: {[p.get('path') for p in init.get('plugins') or [] if isinstance(p, dict)]}",
+        events,
     )
 
 
@@ -1731,7 +1740,7 @@ def run_one(
         # Driver-level failure (bad flag, unknown skill, provider error). This
         # is infrastructure, not a protocol result: record an infrastructure
         # trace with the detail instead of aborting the whole live pass.
-        return {
+        trace = {
             "scenario": sc["id"],
             "error": "unavailable_driver",
             "error_detail": str(exc),
@@ -1739,6 +1748,12 @@ def run_one(
             "candidates": sc.get("candidates", []),
             "ran_rubric": False,
         }
+        # A session with the wrong plugin may still have run a scorer.
+        rubric_runs = _logged_runs(log_path)
+        if isinstance(exc, PluginNotLoaded) and rubric_runs:
+            trace["ran_rubric"] = True
+            _bind_execution(trace, exc.events, rubric_runs)
+        return trace
 
     # Ground truth: what rubric.py actually saw and returned.
     rubric_runs = _logged_runs(log_path)

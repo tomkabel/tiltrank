@@ -131,16 +131,17 @@ def observe_execution(
         raise ValueError("a rubric run did not report which file executed")
     if any(e != executed[0] for e in executed):
         raise ValueError(f"one run executed several rubric copies: {executed}")
-    plugin = next(
-        (
-            Path(p["path"]).resolve()
-            for p in (init_event or {}).get("plugins") or []
-            if isinstance(p, dict) and p.get("name") == "tiltrank" and p.get("path")
-        ),
-        None,
-    )
-    if plugin is None:
+    plugins = {
+        Path(p["path"]).resolve()
+        for p in (init_event or {}).get("plugins") or []
+        if isinstance(p, dict) and p.get("name") == "tiltrank" and p.get("path")
+    }
+    if not plugins:
         raise ValueError("the session reported no tiltrank plugin path")
+    if len(plugins) > 1:
+        paths = sorted(map(str, plugins))
+        raise ValueError(f"the session loaded several tiltrank plugins: {paths}")
+    plugin = plugins.pop()
 
     def digest(name: str) -> str:
         return hashlib.sha256((plugin / name).read_bytes()).hexdigest()

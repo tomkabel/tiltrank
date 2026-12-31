@@ -250,7 +250,7 @@ class CohortEvidenceTests(unittest.TestCase):
             report["rule_counts"], {MARKER: 1, "RECOMMENDED_MATCHES_TOP": 1}
         )
 
-    def live_run(self, script, reported=True, plugin=None, hang=False):
+    def live_run(self, script, reported=True, plugins=None, hang=False):
         """run_live with a fake claude that executes `script` for real."""
         payload = json.dumps(
             {
@@ -282,11 +282,11 @@ class CohortEvidenceTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(done.returncode, 0, done.stderr)
-            path = str(plugin or check_trace.CLAUDE_PLUGIN_ROOT)
+            loaded = plugins or [check_trace.CLAUDE_PLUGIN_ROOT]
             init = {
                 "type": "system",
                 "subtype": "init",
-                "plugins": [{"name": "tiltrank", "path": path}],
+                "plugins": [{"name": "tiltrank", "path": str(p)} for p in loaded],
             }
             if hang:
                 raise subprocess.TimeoutExpired("claude", timeout, json.dumps(init))
@@ -295,7 +295,16 @@ class CohortEvidenceTests(unittest.TestCase):
                 "type": "assistant",
                 "message": {"content": [{"type": "text", "text": text}]},
             }
-            return [init, reply], ["Bash"]
+            # Only the claude binary is fake: its stream goes through the real
+            # adapter, which has its own way out for a wrong plugin.
+            stream = self.root / "stream.jsonl"
+            stream.write_text(
+                "\n".join(map(json.dumps, (init, reply))), encoding="utf-8"
+            )
+            show = "import sys; print(open(sys.argv[1], encoding='utf-8').read())"
+            cmd = [sys.executable, "-c", show, str(stream)]
+            with mock.patch.object(check_trace, "_claude_cmd", return_value=cmd):
+                return check_trace._claude_adapter(prompt, cwd, {**env, **root}, 60)
 
         out = self.root / f"campaign-{len(list(self.root.iterdir()))}"
         printed = io.StringIO()
@@ -331,7 +340,17 @@ class CohortEvidenceTests(unittest.TestCase):
         for label, arguments, reason in (
             ("same bytes, other path", {"script": other}, "rubric_path"),
             ("silent copy", {"script": own, "reported": False}, "did not report"),
-            ("other plugin", {"script": own, "plugin": copy}, "plugin_path"),
+            ("other plugin", {"script": own, "plugins": [copy]}, "plugin_path"),
+            (
+                "two plugins, ours first",
+                {"script": own, "plugins": [plugin, copy]},
+                "several tiltrank plugins",
+            ),
+            (
+                "two plugins, ours last",
+                {"script": own, "plugins": [copy, plugin]},
+                "several tiltrank plugins",
+            ),
         ):
             with self.subTest(label):
                 code, row, trace, printed = self.live_run(**arguments)
