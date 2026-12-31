@@ -39,6 +39,16 @@ HOSTS = {
     "codex": (".agents", ".agents/.skill-lock.json", None),
     "hermes": (".hermes", ".agents/.skill-lock.json", None),
 }
+# What a correct install shows. The receipt judge uses the same values.
+PI = {"skill": 1, "panel": 1, "tool": 1, "factories": 0}
+SCORER = {
+    "exit_status": 0,
+    "ranked": 3,
+    "excluded": 1,
+    "first": "Signed cookies",
+    "excluded_label": "Managed auth SaaS",
+    "invalid_score_exit": 1,
+}
 FOREIGN_LOCK = {
     "version": 3,
     "skills": {
@@ -453,6 +463,9 @@ class Route:
             require(
                 len(folders) == want, f"{stage}: {len(folders)} registrations, {want=}"
             )
+            if pi:
+                expect = PI if want else dict.fromkeys(PI, 0)
+                require(pi == expect, f"{stage}: pi loaded {pi}")
             if not want:
                 return None
             if pi:
@@ -468,7 +481,8 @@ class Route:
 
         observe("initial", 0)
         perform("install")
-        receipt["scorer"] = self.score(observe("install", 1))
+        scorer = receipt["scorer"] = self.score(observe("install", 1))
+        require(scorer == SCORER, f"unexpected scorer result: {scorer}")
         perform("install")
         observe("repeat", 1)
         perform("remove")

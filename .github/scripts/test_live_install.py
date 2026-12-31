@@ -54,6 +54,12 @@ else:
     if FAULT == "duplicate" and found:
         commands.append(skill)
     tools = [{{"name": "tiltrank", "path": menu}}] if found else []
+    marker = agent / "seen"
+    if FAULT == "no-menu-at-first" and found and not marker.exists():
+        marker.touch()
+        commands, tools = [skill], []
+    if FAULT == "keeps-menu" and not found:
+        tools = [{{"name": "tiltrank", "path": menu}}]
     print(json.dumps({{"command": "get_commands", "data": {{"commands": commands}}}}))
     print(json.dumps({{"message": "TILTRANK_PROBE " + json.dumps({{"tools": tools}})}}))
 """
@@ -107,6 +113,8 @@ class RunnerTest(unittest.TestCase):
             "no-scorer": "rubric.py",
             "duplicate": "2 registrations",
             "keeps-package": "remove: 1 registrations",
+            "no-menu-at-first": "install: pi loaded",
+            "keeps-menu": "initial: pi loaded",
             "clobbers-config": "/theme",
             "clobbers-skill": "sentinel",
         }.items():
@@ -114,6 +122,12 @@ class RunnerTest(unittest.TestCase):
                 receipt = self.run_fake(fault)
                 self.assertEqual(receipt["status"], "failure")
                 self.assertIn(reason, receipt["error"])
+
+    def test_a_wrong_score_fails_the_runner_itself(self):
+        """The drift job has no judge behind it."""
+        wrong = {**live_install.SCORER, "invalid_score_exit": 0}
+        with mock.patch.object(live_install.Route, "score", lambda *_: wrong):
+            self.assertIn("unexpected scorer", self.run_fake()["error"])
 
     def test_wrong_version_and_moved_source_fail(self):
         self.assertIn("not version", self.run_fake(version="0.0.1")["error"])

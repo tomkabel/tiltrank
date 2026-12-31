@@ -21,15 +21,7 @@ import live_install
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 COUNTS = {"initial": 0, "install": 1, "repeat": 1, "remove": 0, "reinstall": 1}
-PI = {"skill": 1, "panel": 1, "tool": 1, "factories": 0}
-SCORER = {
-    "exit_status": 0,
-    "ranked": 3,
-    "excluded": 1,
-    "first": "Signed cookies",
-    "excluded_label": "Managed auth SaaS",
-    "invalid_score_exit": 1,
-}
+PI, SCORER = live_install.PI, live_install.SCORER
 
 
 class ReceiptError(ValueError):
