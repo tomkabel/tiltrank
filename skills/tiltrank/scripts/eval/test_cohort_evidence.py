@@ -250,7 +250,7 @@ class CohortEvidenceTests(unittest.TestCase):
             report["rule_counts"], {MARKER: 1, "RECOMMENDED_MATCHES_TOP": 1}
         )
 
-    def live_run(self, script, reported=True, plugin=None):
+    def live_run(self, script, reported=True, plugin=None, hang=False):
         """run_live with a fake claude that executes `script` for real."""
         payload = json.dumps(
             {
@@ -288,6 +288,8 @@ class CohortEvidenceTests(unittest.TestCase):
                 "subtype": "init",
                 "plugins": [{"name": "tiltrank", "path": path}],
             }
+            if hang:
+                raise subprocess.TimeoutExpired("claude", timeout, json.dumps(init))
             text = '```json\n{"events": []}\n```'
             reply = {
                 "type": "assistant",
@@ -339,6 +341,22 @@ class CohortEvidenceTests(unittest.TestCase):
                 # Never evidence for or against the skill.
                 self.assertEqual(row["outcome_class"], "unavailable_driver")
                 self.assertIn("REJECTED", printed)
+
+    def test_a_wrong_copy_is_refused_even_when_the_run_times_out(self):
+        own = check_trace.CLAUDE_PLUGIN_ROOT / "tiltrank/scripts/rubric.py"
+        code, row, trace, printed = self.live_run(own, hang=True)
+        self.assertEqual(row["outcome_class"], "timeout")
+        self.assertNotIn("identity_error", trace)
+        self.assertNotIn("REJECTED", printed)
+        code, row, trace, printed = self.live_run(own, hang=True, reported=False)
+        self.assertEqual((code, row["outcome_class"]), (1, "timeout"))
+        self.assertIn("did not report", trace["identity_error"])
+        self.assertIn("REJECTED", printed)
+
+    def test_a_half_written_row_is_not_a_run(self):
+        log = self.root / "x.log"
+        log.write_text('{"a": 1}\n{"b": ', encoding="utf-8")
+        self.assertEqual(check_trace._logged_runs(log), [{"a": 1}])
 
     def test_one_run_may_not_mix_copies(self):
         runs = [

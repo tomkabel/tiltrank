@@ -1659,6 +1659,17 @@ def _files_read(tool_calls: list[dict]) -> list[str]:
     return out
 
 
+def _logged_runs(log_path: Path) -> list[dict]:
+    """Every complete row rubric.py logged; a killed run can leave half a row."""
+    if not log_path.exists():
+        return []
+    text = log_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    if text and not text.endswith("\n"):
+        lines.pop()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
 def run_one(
     sc: dict, model: str, out_dir: Path, run_id: str, driver: str = "claude"
 ) -> dict:
@@ -1703,12 +1714,17 @@ def run_one(
         _out = exc.stdout
         stdout = _out.decode() if isinstance(_out, bytes) else (_out or "")
         events = _stream_events(stdout)
-        return {
+        trace = {
             "scenario": sc["id"],
             "error": "timeout",
             "events": [],
             "candidates": sc.get("candidates", []),
         }
+        # The scorer may have run before the hang, and it may be the wrong one.
+        rubric_runs = _logged_runs(log_path)
+        if driver == "claude" and rubric_runs:
+            _bind_execution(trace, events, rubric_runs)
+        return trace
     except FileNotFoundError as exc:
         raise SystemExit(f"error: driver binary not on PATH — --live needs it ({exc})")
     except RuntimeError as exc:
@@ -1725,11 +1741,7 @@ def run_one(
         }
 
     # Ground truth: what rubric.py actually saw and returned.
-    rubric_runs = []
-    if log_path.exists():
-        for line in log_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                rubric_runs.append(json.loads(line))
+    rubric_runs = _logged_runs(log_path)
 
     # Self-reported: the ask it would have composed.
     text = "".join(
@@ -1786,11 +1798,11 @@ def run_one(
         # Say so explicitly: a broken record is not an empty clean trace.
         trace["error"] = "malformed_output"
     if driver == "claude" and rubric_runs:
-        _bind_execution(trace, events)
+        _bind_execution(trace, events, rubric_runs)
     return trace
 
 
-def _bind_execution(trace: dict, events: list[dict]) -> None:
+def _bind_execution(trace: dict, events: list[dict], rubric_runs: list[dict]) -> None:
     """Record which files this run executed; a wrong checkout is no evidence.
 
     The init event alone shows what was loaded, not what the agent then ran: it
@@ -1801,17 +1813,18 @@ def _bind_execution(trace: dict, events: list[dict]) -> None:
     checkout = CLAUDE_PLUGIN_ROOT.parent
     init = next((e for e in events if e.get("subtype") == "init"), None)
     try:
-        observed = cohort_evidence.observe_execution(
-            checkout, init, trace["rubric_runs"]
-        )
+        observed = cohort_evidence.observe_execution(checkout, init, rubric_runs)
         wrong = cohort_evidence.identity_mismatch(checkout, observed)
         trace["execution"] = observed
         detail = f"executed a different checkout: {', '.join(wrong)}" if wrong else ""
     except (OSError, ValueError) as exc:
         detail = str(exc)
     if detail:
-        trace["error"] = "wrong_checkout"
-        trace["error_detail"] = detail
+        trace["identity_error"] = detail
+        # A timeout keeps its own class; identity_error still fails the campaign.
+        if trace.get("error") != "timeout":
+            trace["error"] = "wrong_checkout"
+            trace["error_detail"] = detail
 
 
 def report_execution(
@@ -2399,7 +2412,7 @@ def run_live(
 
             if trace.get("execution"):
                 executions[run_id] = trace["execution"]
-            if trace.get("error") == "wrong_checkout":
+            if trace.get("identity_error"):
                 wrong_checkout.append(run_id)
 
             # One row per *scheduled* attempt, whatever happened to it. Timeouts,

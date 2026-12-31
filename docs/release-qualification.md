@@ -145,9 +145,11 @@ must also accompany it. [#55](https://github.com/tomkabel/tiltrank/issues/55)
 
 A live Claude run does this itself. `rubric.py` reports the path and digest of
 the file that is executing, which only the live eval turns on, and the session
-reports the plugin path. A run that executed any other copy, or a copy that did
-not report itself, is recorded as `wrong_checkout`, is never scored and fails the
-campaign. Each campaign folder gets `schedule.json` and `observations.json` for
+reports the plugin path. If a logged run came from any other copy, or from a copy
+that did not report itself, the attempt is recorded as `wrong_checkout`, is never
+scored and fails the campaign. A timed-out attempt stays a timeout, but the same
+evidence still fails the campaign. A copy that logs nothing looks the same as no
+activation: it is not scored and counts against the activation gate. Each campaign folder gets `schedule.json` and `observations.json` for
 the reader below. The Hermes and pi drivers do not bind execution yet.
 
 The offline cohort reader accepts existing attempt JSONL plus a versioned
