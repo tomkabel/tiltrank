@@ -93,6 +93,12 @@ class InstallClaimsTest(unittest.TestCase):
         markdown = "`pi list`\n```sh\nclaude plugin list\n```\n```text\npi remove x\n!pi list\n/plugin list\nRun `npx skills list`\n/reload\n```"
         self.assertEqual(list(claims.snippets(markdown)), ["pi list", "claude plugin list", "pi list", "claude plugin list", "npx skills list"])
 
+    def test_chained_session_commands_are_each_checked(self):
+        markdown = "```text\n!pi list && pi invented\nRun `pi list; pi install x`\n```"
+        commands = list(claims.snippets(markdown))
+        self.assertEqual(commands, ["pi list", "pi invented", "pi list", "pi install x"])
+        self.assertEqual([self.check(c)["status"] for c in commands], ["confirmed", "unverified", "confirmed", "confirmed"])
+
 
 if __name__ == "__main__":
     unittest.main()

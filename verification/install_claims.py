@@ -97,13 +97,12 @@ def snippets(text):
             fenced = not fenced
             continue
         if session:
-            command = session_command(line.strip())
-            if command and COMMAND.match(command):
-                yield command
-            continue
-        candidates = [line.strip()] if fenced and shell else re.findall(r"`([^`\n]+)`", line) if not fenced else []
-        for candidate in (session_command(c) or c for c in candidates):
-            for part in re.split(r"\s*(?:&&|\|\||;)\s*", candidate):
+            commands = [session_command(line.strip()) or ""]
+        else:
+            candidates = [line.strip()] if fenced and shell else re.findall(r"`([^`\n]+)`", line) if not fenced else []
+            commands = [session_command(c) or c for c in candidates]
+        for command in commands:
+            for part in re.split(r"\s*(?:&&|\|\||;)\s*", command):
                 if COMMAND.match(part):
                     yield part
 

@@ -48,9 +48,13 @@ Run these in a Codex session. The npx route requires Node.js >=22.20. Review the
 
 `--agent` takes `claude-code`, `codex`, `hermes-agent`, `pi`, `cursor`, `gemini-cli`, `github-copilot`, `opencode`, `openclaw`, `kilo`, `kimi-code-cli`, `qwen-code`, `droid`, `windsurf`, `cline`, `roo`, `goose`, `amp` and [others](https://github.com/vercel-labs/skills/blob/main/docs/agents.md). List several separated by spaces, or use `'*'` for all.
 
-Check the list for `tiltrank`. The installer copies the skill to `~/.agents/skills`, and Codex discovers user skills in `~/.agents/skills` for every project. Restart Codex if the skill does not appear. To limit it to one repository, replace `-g` with `--project`. In Codex chat, start with `$tiltrank` followed by your task. Use the queue example above to check behavior.
+Check the list for `tiltrank`. The installer copies the skill to `~/.agents/skills`, and Codex discovers user skills in `~/.agents/skills` for every project. Restart Codex if the skill does not appear. In Codex chat, start with `$tiltrank` followed by your task. Use the queue example above to check behavior.
 
-Update with `!npx skills update tiltrank -g -y` and remove with `!npx skills remove tiltrank -g --agent codex -y`. Review changes and preserve local edits before updating or removing. Both the installer and the skill source follow upstream; inspect the skill before use. Remote installation and removal have not been qualified; see the verification status above.
+Update with `!npx skills update tiltrank -g -y` and remove with `!npx skills remove tiltrank -g --agent codex -y`.
+
+To limit the install to one repository, work from that repository and replace `-g` with `--project` in the add command. Then list with `!npx skills list --agent codex`, update with `!npx skills update tiltrank --project -y` and remove with `!npx skills remove tiltrank --agent codex -y`. `list` and `remove` have no project flag; they use the project when `-g` is absent.
+
+Review changes and preserve local edits before updating or removing. Both the installer and the skill source follow upstream; inspect the skill before use. Remote installation and removal have not been qualified; see the verification status above.
 
 ## Pi
 
@@ -114,14 +118,14 @@ Do not use `/skills install`. Hermes v1.1.1 blocks this skill with a "dangerous"
 
 In Hermes chat, start the prompt with `/tiltrank`. Check that `skill_view` reports the expected directory. To update or remove, send "Run `npx skills update tiltrank -g -y`" or "Run `npx skills remove tiltrank -g --agent hermes-agent -y`", then `/reload skills`.
 
-For a trial, run this in a POSIX shell **instead of** the regular install. It creates a separate home on disk. Configure a provider there for chat. After exiting, discard the printed trial directory when you have saved any records you want. The `-s` flag preloads an installed skill for that session.
+For a trial, run this in a POSIX shell **instead of** the regular install. It creates a separate home on disk. Configure a provider there for chat. After exiting, discard the printed trial directory when you have saved any records you want. The `-s` flag preloads an installed skill for that session. `HERMES_HOME` does not move the installer's global lock file, so `--no-lockfile` keeps the trial from overwriting your regular `tiltrank` entry there.
 
 ```sh
 (
   trial=$(mktemp -d) || exit 1
   export HERMES_HOME="$trial"
   printf '%s\n' "$trial"
-  npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y &&
+  npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y --no-lockfile &&
     hermes skills list &&
     hermes -s tiltrank
 )
@@ -136,7 +140,7 @@ $previousHome = $env:HERMES_HOME
 try {
     $env:HERMES_HOME = $trial
     Write-Output $trial
-    npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y
+    npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y --no-lockfile
     if ($LASTEXITCODE -ne 0) { throw "Hermes install failed" }
     hermes skills list
     if ($LASTEXITCODE -ne 0) { throw "Hermes list failed" }
@@ -148,7 +152,7 @@ try {
 
 ## Other installers for Claude Code
 
-These install a standalone `/tiltrank`. Choose one, without the plugin. Vercel skills installs for your user, so check for exactly one copy under `~/.claude/skills/tiltrank`. The GitHub CLI route installs in a Git project, so check `.claude/skills/tiltrank` there. For a trial, use a disposable project. Keep local edits before removal.
+These install a standalone `/tiltrank`. Choose one, without the plugin. Vercel skills installs for your user, so check for exactly one copy under `~/.claude/skills/tiltrank`. The GitHub CLI route installs in a Git project, so check `.claude/skills/tiltrank` there. For a trial of that route, use a disposable project. A disposable project does not isolate the user-wide Vercel install; use its project-scoped trial below. Keep local edits before removal.
 
 **GitHub CLI** has a preview installer. Use an authenticated CLI. For a fixed revision add `--pin` with a reviewed commit SHA. The default can select an earlier tagged release. Confirm the source and version in the list.
 
@@ -185,6 +189,8 @@ try {
 ```
 
 To remove, run `!npx skills remove tiltrank -g --agent claude-code -y`.
+
+For a trial, start Claude Code in a disposable project and replace `-g` with `--project` in the add command above. The skill and its `skills-lock.json` stay in that project. Check it with `!npx skills list --agent claude-code` and remove it with `!npx skills remove tiltrank --agent claude-code -y`.
 
 ## Migrating
 
