@@ -1,20 +1,22 @@
 # Install tiltrank
 
-Choose one route per agent. Blocks marked for a session are typed at the agent's prompt, one line at a time. In Claude Code, Codex and Pi, a leading `!` runs a shell command from that prompt; leave it out in a terminal. Check `python3 --version` for Python 3.10 or later in the agent's shell. The scorer uses the standard library. Each interactive agent needs its own working installation. Use Git for repository installs. Use a POSIX shell on Linux or macOS, or the same environment inside WSL. **Native Windows qualification: pending.** In PowerShell, check `python3 --version` and `git --version`. Use the single-line native install and list commands below when those executables and the agent are on PATH. For Bash examples, open a WSL shell with those tools installed inside WSL. The PowerShell trial below uses native tools.
+Choose one route per agent. Blocks marked for a session are typed at the agent's prompt, one line at a time. In Claude Code, Codex and Pi, a leading `!` runs a shell command from that prompt; leave it out in a terminal. Check `python3 --version` for Python 3.10 or later in the agent's shell. The scorer uses the standard library. Each interactive agent needs its own working installation. Use Git for repository installs. Use a POSIX shell on Linux or macOS, or the same environment inside WSL. Native Windows installs are tested for the four main routes; see the status below. In PowerShell, check `python3 --version` and `git --version`. Use the single-line native install and list commands below when those executables and the agent are on PATH. For Bash examples, open a WSL shell with those tools installed inside WSL. The PowerShell trial below uses native tools.
 
 Inspect the skill, scripts and Pi extension before use. Decisions may write `.decisions.log` and high-stakes records under `docs/decisions/`. Use a scratch project for trials. [Skill and scripts](../skills/tiltrank/) · [Pi extension](../extensions/tiltrank.ts)
 
 ## Verification status
 
 The [live install workflow](https://github.com/tomkabel/tiltrank/actions/workflows/live-install.yml)
-runs the published commands for Pi, Claude Code, Codex and Hermes on Linux. It
+runs the published commands for Pi, Claude Code, Codex and Hermes on Linux,
+macOS and native Windows. It
 installs, repeats, removes and reinstalls in a scratch home, compares every
 installed skill file with the source commit and runs the scorer. Each run on
 `main` lists the result, commit and tool versions per route in its summary. A
 route is verified only for the commit and versions in a passing run.
 
-macOS and Windows are **pending** for every route, as are the GitHub CLI route,
-project-scoped installs and the one-session trials. The workflow calls no model,
+Still **pending**: WSL, the GitHub CLI route, project-scoped installs and the
+one-session trials. On Windows, Git may check files out with CRLF line endings;
+the comparison ignores that difference only. The workflow calls no model,
 so it does not show that a menu appears or that an agent follows the skill.
 [Reviewed commands and tool versions](../.github/live-install-matrix.json) · [Receipt requirements](install-review/live-install.md)
 

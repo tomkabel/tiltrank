@@ -34,7 +34,7 @@
   "cells": [
     {
       "route": "pi",
-      "os": "linux",
+      "os": ["linux", "macos", "windows"],
       "scope": "user",
       "tools": ["pi"],
       "install": [["pi", "install", "git:github.com/tomkabel/tiltrank"]],
@@ -42,7 +42,7 @@
     },
     {
       "route": "claude",
-      "os": "linux",
+      "os": ["linux", "macos", "windows"],
       "scope": "user",
       "tools": ["claude"],
       "install": [
@@ -56,7 +56,7 @@
     },
     {
       "route": "codex",
-      "os": "linux",
+      "os": ["linux", "macos", "windows"],
       "scope": "user",
       "tools": ["codex", "skills"],
       "install": [
@@ -68,7 +68,7 @@
     },
     {
       "route": "hermes",
-      "os": "linux",
+      "os": ["linux", "macos", "windows"],
       "scope": "user",
       "tools": ["hermes", "skills"],
       "install": [

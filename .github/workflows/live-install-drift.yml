@@ -13,11 +13,15 @@ permissions:
 
 jobs:
   newest-tools:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu' || matrix.os }}-latest
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        os: [linux, macos, windows]
         route: [pi, claude, codex, hermes]
     env:
       ROUTE: ${{ matrix.route }}
@@ -36,9 +40,9 @@ jobs:
         if: matrix.route == 'hermes'
         run: pip install uv
       - name: Install the newest tools
-        run: python3 .github/scripts/live_install.py tools --latest --route "$ROUTE" --prefix "$RUNNER_TEMP/tools"
+        run: python .github/scripts/live_install.py tools --latest --route "$ROUTE" --prefix "$RUNNER_TEMP/tools"
       - name: Install, repeat, score, remove, reinstall
         run: |
-          sha=$(python3 .github/scripts/live_install.py resolve --ref refs/heads/main)
-          python3 .github/scripts/live_install.py run --route "$ROUTE" --prefix "$RUNNER_TEMP/tools" \
+          sha=$(python .github/scripts/live_install.py resolve --ref refs/heads/main)
+          python .github/scripts/live_install.py run --route "$ROUTE" --prefix "$RUNNER_TEMP/tools" \
             --ref refs/heads/main --sha "$sha" --out "$RUNNER_TEMP/$ROUTE.json"

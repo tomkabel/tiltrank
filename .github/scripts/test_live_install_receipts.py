@@ -5,7 +5,9 @@ import live_install
 import live_install_receipts as gate
 
 SHA = "a" * 40
-CORE, CELLS = live_install.load_matrix()
+CORE, ALL_CELLS = live_install.load_matrix()
+# A partial matrix, so that "pending" stays tested when every system is covered.
+CELLS = [cell for cell in ALL_CELLS if cell["os"] == "linux"]
 SOURCE = {
     "skills/tiltrank/SKILL.md": "b" * 64,
     "skills/tiltrank/scripts/rubric.py": "c" * 64,
