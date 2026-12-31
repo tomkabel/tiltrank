@@ -112,7 +112,7 @@ Look for RabbitMQ to drop out before scoring. You make the final pick.
 <details>
 <summary>Other installers, updates and removal</summary>
 
-The published routes still need matching install receipts. See the guide for
+The guide lists which routes and systems are tested. See it for
 versioned paths, host checks, other routes, migration, updates and removal.
 [Installation guide](docs/install.md)
 
