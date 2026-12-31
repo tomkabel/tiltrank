@@ -164,7 +164,7 @@ try {
 
 These install a standalone `/tiltrank`. Choose one, without the plugin. Vercel skills installs for your user, so check for exactly one copy under `~/.claude/skills/tiltrank`. The GitHub CLI route installs in a Git project, so check `.claude/skills/tiltrank` there. For a trial of that route, use a disposable project. A disposable project does not isolate the user-wide Vercel install; use its project-scoped trial below. Keep local edits before removal.
 
-**GitHub CLI** has a preview installer. Always give `--pin` with a reviewed commit: replace `COMMIT_SHA` with the output of `git ls-remote https://github.com/tomkabel/tiltrank HEAD`. Without it the CLI picks the latest release, v0.2.0, which predates the current layout, and installs nothing. Confirm the source and version in the list.
+**GitHub CLI** has a preview installer. Always give `--pin`. Run `git ls-remote https://github.com/tomkabel/tiltrank HEAD`, copy the 40-character commit at the start of the line, review that commit and put it in place of `COMMIT_SHA`. Without it the CLI picks the latest release, v0.2.0, which predates the current layout, and installs nothing. Confirm the source and version in the list.
 
 ```sh
 gh skill install tomkabel/tiltrank tiltrank --agent claude-code --scope project --pin COMMIT_SHA
