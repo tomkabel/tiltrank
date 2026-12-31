@@ -14,10 +14,14 @@ installed skill file with the source commit and runs the scorer. Each run on
 `main` lists the result, commit and tool versions per route in its summary. A
 route is verified only for the commit and versions in a passing run.
 
-Still **pending**: WSL, the GitHub CLI route, project-scoped installs and the
-one-session trials. On Windows, Git may check files out with CRLF line endings;
-the comparison ignores that difference only. The workflow calls no model,
-so it does not show that a menu appears or that an agent follows the skill.
+It also runs the GitHub CLI route, the project-scoped installs and the trials on
+those systems, and the four main routes inside WSL. On Windows, Git may check
+files out with CRLF line endings; the comparison ignores that difference only.
+The GitHub CLI adds tracking fields to the skill's header, so there the text,
+name and description are compared.
+
+**Pending:** anything a model does. The workflow signs in to no agent, so it
+does not show that a menu appears or that an agent follows the skill.
 [Reviewed commands and tool versions](../.github/live-install-matrix.json) · [Receipt requirements](install-review/live-install.md)
 
 For your own install, verify the resolved source revision and the skill a fresh
@@ -160,14 +164,14 @@ try {
 
 These install a standalone `/tiltrank`. Choose one, without the plugin. Vercel skills installs for your user, so check for exactly one copy under `~/.claude/skills/tiltrank`. The GitHub CLI route installs in a Git project, so check `.claude/skills/tiltrank` there. For a trial of that route, use a disposable project. A disposable project does not isolate the user-wide Vercel install; use its project-scoped trial below. Keep local edits before removal.
 
-**GitHub CLI** has a preview installer. Use an authenticated CLI. For a fixed revision add `--pin` with a reviewed commit SHA. The default can select an earlier tagged release. Confirm the source and version in the list.
+**GitHub CLI** has a preview installer. Always give `--pin` with a reviewed commit: replace `COMMIT_SHA` with the output of `git ls-remote https://github.com/tomkabel/tiltrank HEAD`. Without it the CLI picks the latest release, v0.2.0, which predates the current layout, and installs nothing. Confirm the source and version in the list.
 
 ```sh
-gh skill install tomkabel/tiltrank tiltrank --agent claude-code --scope project
+gh skill install tomkabel/tiltrank tiltrank --agent claude-code --scope project --pin COMMIT_SHA
 gh skill list --agent claude-code --scope project
 ```
 
-This version lacks a skill removal command. Remove only the verified project copy after reviewing its contents.
+To change the revision, repeat the command with the new commit and `--force`, which overwrites local edits. This version lacks a skill removal command. Remove only the verified project copy after reviewing its contents.
 
 **Vercel skills** needs Node.js 22.20.0+ and npm. Setting `DISABLE_TELEMETRY=1` also suppresses security audit requests. Inspect the source yourself. The skill revision follows upstream. In a Claude Code session:
 

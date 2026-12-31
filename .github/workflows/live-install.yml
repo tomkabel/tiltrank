@@ -56,9 +56,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [linux, macos, windows]
-        route: [pi, claude, codex, hermes]
+        host: [pi, claude, codex, hermes]
     env:
-      ROUTE: ${{ matrix.route }}
+      HOST: ${{ matrix.host }}
       SOURCE_REF: ${{ needs.local-validation.outputs.ref }}
       SOURCE_SHA: ${{ needs.local-validation.outputs.sha }}
     steps:
@@ -73,26 +73,87 @@ jobs:
         with:
           node-version: "24"
       - name: Install uv
-        if: matrix.route == 'hermes'
+        if: matrix.host == 'hermes'
         run: pip install uv==0.14.0
       - name: Install the pinned tools
-        run: python .github/scripts/live_install.py tools --route "$ROUTE" --prefix "$RUNNER_TEMP/tools"
+        run: python .github/scripts/live_install.py tools --host "$HOST" --prefix "$RUNNER_TEMP/tools"
       - name: Install, repeat, score, remove, reinstall
+        env:
+          # Read-only, for the GitHub CLI route's API calls only.
+          GH_READ_TOKEN: ${{ matrix.host == 'claude' && github.token || '' }}
         run: |
-          mkdir -p "$RUNNER_TEMP/receipt"
-          python .github/scripts/live_install.py run --route "$ROUTE" --prefix "$RUNNER_TEMP/tools" \
-            --ref "$SOURCE_REF" --sha "$SOURCE_SHA" --out "$RUNNER_TEMP/receipt/$ROUTE.json"
+          python .github/scripts/live_install.py run --host "$HOST" --prefix "$RUNNER_TEMP/tools" \
+            --ref "$SOURCE_REF" --sha "$SOURCE_SHA" --out "$RUNNER_TEMP/receipt"
       - name: Keep the receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: receipt-${{ matrix.route }}-${{ matrix.os }}
+          name: receipt-${{ matrix.host }}-${{ matrix.os }}
           path: ${{ runner.temp }}/receipt
+          overwrite: true
+
+  # The Linux commands inside WSL on a Windows machine.
+  published-route-wsl:
+    needs: local-validation
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_REF: ${{ needs.local-validation.outputs.ref }}
+      SOURCE_SHA: ${{ needs.local-validation.outputs.sha }}
+      WSL_UTF8: "1"
+      WSLENV: SOURCE_REF:SOURCE_SHA:GITHUB_EVENT_NAME:GITHUB_REF:GITHUB_RUN_ID:GITHUB_REPOSITORY:GITHUB_SERVER_URL
+      MSYS_NO_PATHCONV: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Ubuntu, Node.js and uv
+        run: |
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- bash -s <<'EOF'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get -qq update
+          apt-get -qq install -y git curl xz-utils python3-pip >/dev/null
+          cd /tmp
+          curl -fsSO https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt
+          file=$(grep -o 'node-v[0-9.]*-linux-x64.tar.xz' SHASUMS256.txt)
+          curl -fsSO "https://nodejs.org/dist/latest-v24.x/$file"
+          grep " $file\$" SHASUMS256.txt | sha256sum -c -
+          tar -xJf "$file" -C /usr/local --strip-components=1
+          pip install -q --break-system-packages --root-user-action=ignore uv==0.14.0
+          EOF
+      - name: Install, repeat, score, remove, reinstall
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- bash -s <<'EOF'
+          set -uo pipefail
+          # Only Linux tools: WSL otherwise appends the Windows PATH.
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          git config --global --add safe.directory '*'
+          failed=0
+          for host in pi claude codex hermes; do
+            python3 .github/scripts/live_install.py tools --host "$host" --prefix "/root/tools/$host" &&
+              python3 .github/scripts/live_install.py run --host "$host" --prefix "/root/tools/$host" \
+                --ref "$SOURCE_REF" --sha "$SOURCE_SHA" --out receipt || failed=1
+          done
+          exit $failed
+          EOF
+      - name: Keep the receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipt-wsl
+          path: receipt
           overwrite: true
 
   aggregate:
     if: ${{ !cancelled() }}
-    needs: [local-validation, published-route]
+    needs: [local-validation, published-route, published-route-wsl]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

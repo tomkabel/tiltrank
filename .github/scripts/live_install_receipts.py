@@ -68,7 +68,7 @@ def check_context(context):
     return kind
 
 
-def check_matrix(core, cells):
+def check_matrix(scope, cells):
     require(type(cells) is list and cells, "empty matrix")
     reviewed = {}
     for cell in cells:
@@ -88,7 +88,8 @@ def check_matrix(core, cells):
         for action in ("install", "remove"):
             require(
                 type(cell.get(action)) is list
-                and cell[action]
+                # A trial just ends, and gh has no removal command.
+                and (cell[action] or action == "remove")
                 and all(
                     type(argv) is list and argv and all(type(x) is str for x in argv)
                     for argv in cell[action]
@@ -97,9 +98,13 @@ def check_matrix(core, cells):
             )
         require(type(cell.get("scope")) is str and cell["scope"], "missing scope")
         reviewed[key] = cell
-    wanted = {(r, o) for r in core["routes"] for o in core["os"]}
-    require(set(reviewed) <= wanted, "matrix cell outside the core routes")
-    return reviewed, sorted(wanted - set(reviewed))
+    core, *extra = [
+        {(r, o) for r in part["routes"] for o in part["os"]}
+        for part in (scope["core"], *scope["extra"])
+    ]
+    wanted = core.union(*extra)
+    require(set(reviewed) <= wanted, "matrix cell outside the listed routes")
+    return reviewed, sorted(wanted - set(reviewed)), core
 
 
 def check_receipt(cell, receipt, source, context):
@@ -139,11 +144,8 @@ def check_receipt(cell, receipt, source, context):
     require(fresh, "stale receipt")
     require(
         type(source) is dict
-        and {
-            f"{live_install.SKILL}/SKILL.md",
-            f"{live_install.SKILL}/scripts/rubric.py",
-        }
-        <= set(source)
+        and f"{live_install.SKILL}/scripts/rubric.py" in source
+        and any(name.startswith(f"{live_install.SKILL}/SKILL.md") for name in source)
         and all(type(v) is str and DIGEST.fullmatch(v) for v in source.values()),
         "invalid source hashes",
     )
@@ -167,15 +169,15 @@ def check_receipt(cell, receipt, source, context):
             "altered sentinel",
         )
     require(receipt.get("semantic_diff") == [], "unexpected semantic diff")
-    if cell["route"] == "pi":
+    if cell["host"] == "pi":
         found = receipt.get("pi_discovery")
         require(type(found) is dict and same(found, PI), "invalid pi discovery")
 
 
-def evaluate(core, cells, receipts, sources, context):
+def evaluate(scope, cells, receipts, sources, context):
     """Judge every cell on its own. `sources` maps a route to its git hashes."""
     kind = check_context(context)
-    reviewed, pending = check_matrix(core, cells)
+    reviewed, pending, core = check_matrix(scope, cells)
     require(type(receipts) is list, "invalid receipts")
     by_key = {}
     errors = []
@@ -194,9 +196,10 @@ def evaluate(core, cells, receipts, sources, context):
             passed.append(name)
         except ReceiptError as exc:
             failed[name] = str(exc)
+    blocking = ["/".join(key) for key in pending if key in core]
     pending = ["/".join(key) for key in pending]
-    if kind == "release" and pending:
-        errors.append("a release needs every route on every OS: " + ", ".join(pending))
+    if kind == "release" and blocking:
+        errors.append("a release needs every core route: " + ", ".join(blocking))
     return {
         "ok": not failed and not errors,
         "kind": kind,
@@ -248,16 +251,15 @@ def main():
         "finished_utc": live_install.utc_now(),
     }
     try:
-        core, cells = live_install.load_matrix()
+        scope, cells = live_install.load_matrix()
         receipts = [
             json.loads(path.read_text(encoding="utf-8"))
             for path in sorted(args.receipts.rglob("*.json"))
         ]
         sources = {
-            cell["route"]: live_install.source_hashes(args.sha, cell["route"])
-            for cell in cells
+            cell["route"]: live_install.source_hashes(args.sha, cell) for cell in cells
         }
-        result = evaluate(core, cells, receipts, sources, context)
+        result = evaluate(scope, cells, receipts, sources, context)
     except (OSError, ValueError, TypeError, live_install.InstallError) as exc:
         print(f"::error::receipt validation failed: {exc}")
         return 1
