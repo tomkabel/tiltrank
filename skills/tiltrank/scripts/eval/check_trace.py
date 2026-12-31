@@ -1677,6 +1677,7 @@ def run_one(
         {
             "TILTRANK_LOG": str(log_path),
             "TILTRANK_LOG_BASE": str(out_dir.resolve()),
+            "TILTRANK_LOG_IDENTITY": "1",
         }
     )
     # Thread the CLI --model (or its default) to the adapter: the env var is
@@ -1784,7 +1785,78 @@ def run_one(
     if malformed_output:
         # Say so explicitly: a broken record is not an empty clean trace.
         trace["error"] = "malformed_output"
+    if driver == "claude" and rubric_runs:
+        _bind_execution(trace, events)
     return trace
+
+
+def _bind_execution(trace: dict, events: list[dict]) -> None:
+    """Record which files this run executed; a wrong checkout is no evidence.
+
+    The init event alone shows what was loaded, not what the agent then ran: it
+    can call any rubric.py on disk by path (#55).
+    """
+    import cohort_evidence
+
+    checkout = CLAUDE_PLUGIN_ROOT.parent
+    init = next((e for e in events if e.get("subtype") == "init"), None)
+    try:
+        observed = cohort_evidence.observe_execution(
+            checkout, init, trace["rubric_runs"]
+        )
+        wrong = cohort_evidence.identity_mismatch(checkout, observed)
+        trace["execution"] = observed
+        detail = f"executed a different checkout: {', '.join(wrong)}" if wrong else ""
+    except (OSError, ValueError) as exc:
+        detail = str(exc)
+    if detail:
+        trace["error"] = "wrong_checkout"
+        trace["error_detail"] = detail
+
+
+def report_execution(
+    out_dir: Path, rows: list[dict], executions: dict[str, dict], wrong: list[str]
+) -> bool:
+    """Write the cohort's schedule and observations, then reconcile them."""
+    import cohort_evidence
+
+    # ponytail: the directory name is the campaign id; --out must be new anyway.
+    cohort = out_dir.resolve().name
+    schedule = {
+        "version": 1,
+        "cohort": cohort,
+        "run_ids": [row["run_id"] for row in rows],
+    }
+    observations = {
+        "version": 1,
+        "cohort": cohort,
+        "observations": [{"run_id": k, **v} for k, v in executions.items()],
+    }
+    for name, data in (
+        ("schedule.json", schedule),
+        ("observations.json", observations),
+    ):
+        (out_dir / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if wrong:
+        print(f"execution identity: REJECTED, wrong checkout in {wrong}")
+        return False
+    checkout = CLAUDE_PLUGIN_ROOT.parent
+    revision = cohort_evidence.checkout_revision(checkout)
+    if revision is None:
+        # Fine for a try-out, but no commit names the bytes that ran.
+        print("execution identity: paths and bytes match; no revision (skills/ dirty)")
+        return True
+    try:
+        cohort_evidence.reconcile_cohort(
+            schedule, rows, observations, checkout=checkout, revision=revision
+        )
+    except (OSError, ValueError) as exc:
+        print(f"execution identity: REJECTED, {exc}")
+        return False
+    print(
+        f"execution identity: {len(executions)} runs executed this checkout at {revision}"
+    )
+    return True
 
 
 def live_verdict(
@@ -2311,6 +2383,8 @@ def run_live(
     per_scenario: dict[str, list[str | None]] = {}
     graded: dict[str, list[dict]] = {}
     scheduled_total = 0
+    executions: dict[str, dict] = {}
+    wrong_checkout: list[str] = []
 
     for sc in scenarios:
         recs: list[str | None] = []
@@ -2323,6 +2397,11 @@ def run_live(
                 json.dumps(trace, indent=2), encoding="utf-8"
             )
 
+            if trace.get("execution"):
+                executions[run_id] = trace["execution"]
+            if trace.get("error") == "wrong_checkout":
+                wrong_checkout.append(run_id)
+
             # One row per *scheduled* attempt, whatever happened to it. Timeouts,
             # denials, missing activations, malformed records and infrastructure
             # failures all get a row before any denominator is graded.
@@ -2332,6 +2411,7 @@ def run_live(
                     k,
                     run_id,
                     model=model,
+                    commit=(trace.get("execution") or {}).get("revision"),
                     stratum=sc.get("stratum") or sc["id"],
                 )
             )
@@ -2465,6 +2545,11 @@ def run_live(
         f"attempts: {attempts_path} "
         f"(reconciled {recon['recorded']}/{recon['scheduled']})"
     )
+    if driver == "claude" and not report_execution(
+        out_dir, attempt_rows, executions, wrong_checkout
+    ):
+        print("GATE INVALID: the runs are not bound to this checkout")
+        return 1
     verdict = grade["overall"]
     if grade["infrastructure"]:
         print("infrastructure failures present: live qualification is not final")

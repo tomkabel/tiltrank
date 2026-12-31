@@ -31,6 +31,7 @@ All Python is stdlib-only, >= 3.10. No venv, no install step.
 S=skills/tiltrank/scripts
 python3 $S/test_rubric.py                  # unit tests (no framework; runs every test_* function)
 python3 $S/eval/check_trace.py             # offline protocol assertions over fixtures.json
+python3 $S/eval/test_cohort_evidence.py    # cohort reader, and live runs that executed another checkout are refused
 python3 $S/test_skill_contract.py          # SKILL.md wording <-> check_trace RULES, plus the rule mutation test
 python3 $S/test_install_contract.py        # README install commands + pi extension discovery (asks a real pi offline when on PATH)
 python3 docs/demo/test_demo_contract.py    # README hero lines are real rubric output + WCAG contrast (re-render: python3 docs/demo/render.py --png, needs Chromium)

@@ -12,6 +12,11 @@ evaluated run and include any observed executions in interrupted runs. Use a
 separate file set for each cohort, since existing attempt rows can reuse run IDs
 across campaigns.
 
+A live claude run (check_trace.py --live) writes both files itself: rubric.py
+reports its own path and digest from inside each run, and the session's init
+event reports the plugin path. That is self-observation, not an independent
+observer, so the report still leaves attestation unverified.
+
 The caller supplies a trusted reference checkout snapshot and its revision.
 The reader compares those reference bytes and paths to the supplied evidence.
 Observer authenticity, independence, and exhaustiveness require external
@@ -24,6 +29,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 from check_trace import ATTEMPT_CLASSES, load_attempts, reconcile_attempts
@@ -89,6 +95,74 @@ def _reference_identity(checkout: Path, revision: str) -> dict:
         if field == "rubric_sha256":
             identity["rubric_path"] = str(resolved)
     return identity
+
+
+def checkout_revision(checkout: Path) -> str | None:
+    """HEAD, or None when the plugin files differ from it or git is missing."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(checkout), *args],
+            capture_output=True,
+            check=True,
+            encoding="utf-8",
+        ).stdout.strip()
+
+    try:
+        dirty = git("status", "--porcelain", "--", "skills")
+        return None if dirty else git("rev-parse", "HEAD")
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def observe_execution(
+    checkout: Path, init_event: dict | None, rubric_runs: list[dict]
+) -> dict:
+    """The one identity a live run executed; raise when the runs disagree.
+
+    The rubric path and digest come from the script that ran. A copy that does
+    not report itself is an unknown copy, so it is refused too.
+    """
+    executed = [run.get("executed") for run in rubric_runs]
+    if not executed or not all(
+        isinstance(e, dict) and _nonempty(e.get("path")) and _nonempty(e.get("sha256"))
+        for e in executed
+    ):
+        raise ValueError("a rubric run did not report which file executed")
+    if any(e != executed[0] for e in executed):
+        raise ValueError(f"one run executed several rubric copies: {executed}")
+    plugin = next(
+        (
+            Path(p["path"]).resolve()
+            for p in (init_event or {}).get("plugins") or []
+            if isinstance(p, dict) and p.get("name") == "tiltrank" and p.get("path")
+        ),
+        None,
+    )
+    if plugin is None:
+        raise ValueError("the session reported no tiltrank plugin path")
+
+    def digest(name: str) -> str:
+        return hashlib.sha256((plugin / name).read_bytes()).hexdigest()
+
+    return {
+        "revision": checkout_revision(checkout),
+        "plugin_path": str(plugin),
+        "plugin_manifest_sha256": digest(".claude-plugin/plugin.json"),
+        "skill_sha256": digest("tiltrank/SKILL.md"),
+        "rubric_path": executed[0]["path"],
+        "rubric_sha256": executed[0]["sha256"],
+    }
+
+
+def identity_mismatch(checkout: Path, observed: dict) -> list[str]:
+    """Fields in which a run differs from this checkout. Revision is separate."""
+    want = _reference_identity(checkout, observed.get("revision") or "")
+    return [
+        field
+        for field, value in want.items()
+        if field != "revision" and observed.get(field) != value
+    ]
 
 
 def reconcile_cohort(
