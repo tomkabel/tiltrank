@@ -79,10 +79,10 @@ def shipped(route="pi"):
     }
 
 
-@unittest.skipIf(os.name == "nt", "the runner covers Linux only")
+@unittest.skipIf(os.name == "nt", "the fake pi is a POSIX script")
 class RunnerTest(unittest.TestCase):
     def run_fake(self, fault=None, version=None, resolver=lambda ref: SHA):
-        cell = live_install.find_cell("pi")
+        cell = live_install.find_cell("pi", "linux")
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "bin/pi"
             binary.parent.mkdir()
@@ -161,6 +161,15 @@ class RunnerTest(unittest.TestCase):
         )
         self.assertEqual(live_install.newest_release(listing), ("1.10.0", "c" * 40))
 
+    def test_only_windows_ignores_carriage_returns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x"
+            path.write_bytes(b"a\r\n")
+            lf = live_install.sha256(b"a\n")
+            for windows in (True, False):
+                with mock.patch.object(live_install, "WINDOWS", windows):
+                    self.assertEqual(live_install.installed_hash(path) == lf, windows)
+
     def test_codex_skill_list(self):
         text = (
             "- `r0` = `/h/.agents/skills`\n- unrelated: x (file: r0/unrelated/SKILL.md)\n"
@@ -183,11 +192,14 @@ class ContractTest(unittest.TestCase):
                     self.assertRegex(guide, re.escape(line) + r"(?=[`\n])")
 
     def test_workflows_run_every_reviewed_route(self):
-        routes = [
-            c["route"] for c in live_install.load_matrix()[1] if c["os"] == "linux"
-        ]
+        core, cells = live_install.load_matrix()
+        self.assertEqual(
+            {(c["route"], c["os"]) for c in cells},
+            {(r, o) for r in core["routes"] for o in core["os"]},
+        )
         for text in (WORKFLOW, DRIFT):
-            self.assertIn(f"route: [{', '.join(routes)}]", text)
+            self.assertIn(f"route: [{', '.join(core['routes'])}]", text)
+            self.assertIn(f"os: [{', '.join(core['os'])}]", text)
 
     def test_status_is_computed_never_hard_coded(self):
         for text in (WORKFLOW, DRIFT):
