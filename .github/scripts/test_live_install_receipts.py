@@ -5,9 +5,14 @@ import live_install
 import live_install_receipts as gate
 
 SHA = "a" * 40
-CORE, ALL_CELLS = live_install.load_matrix()
+SCOPE, ALL_CELLS = live_install.load_matrix()
+CORE = SCOPE["core"]
 # A partial matrix, so that "pending" stays tested when every system is covered.
-CELLS = [cell for cell in ALL_CELLS if cell["os"] == "linux"]
+CELLS = [
+    cell
+    for cell in ALL_CELLS
+    if cell["os"] == "linux" and cell["route"] in CORE["routes"]
+]
 SOURCE = {
     "skills/tiltrank/SKILL.md": "b" * 64,
     "skills/tiltrank/scripts/rubric.py": "c" * 64,
@@ -42,13 +47,13 @@ class ReceiptsTest(unittest.TestCase):
             sentinels={k: ["e" * 64] * 2 for k in ("skill", "package", "external")},
             semantic_diff=[],
         )
-        if cell["route"] == "pi":
+        if cell["host"] == "pi":
             receipt["pi_discovery"] = dict(gate.PI)
         return receipt
 
     def evaluate(self):
-        sources = {route: SOURCE for route in CORE["routes"]}
-        return gate.evaluate(CORE, self.cells, self.receipts, sources, self.context)
+        sources = {cell["route"]: SOURCE for cell in self.cells}
+        return gate.evaluate(SCOPE, self.cells, self.receipts, sources, self.context)
 
     def retarget(self, **changes):
         self.context.update(changes)
@@ -62,8 +67,9 @@ class ReceiptsTest(unittest.TestCase):
             result["passed"],
             ["pi/linux", "claude/linux", "codex/linux", "hermes/linux"],
         )
-        self.assertEqual(len(result["pending"]), 8)
-        self.assertFalse([x for x in result["pending"] if x.endswith("/linux")])
+        self.assertEqual(len(result["pending"]), len(ALL_CELLS) - 4)
+        self.assertIn("pi/macos", result["pending"])
+        self.assertIn("claude-gh/linux", result["pending"])
 
     def test_one_failure_leaves_the_other_routes_readable(self):
         self.receipts[1].update(status="failure", error="claude: boom")
@@ -85,7 +91,19 @@ class ReceiptsTest(unittest.TestCase):
                 self.receipts.append(self.receipt(self.cells[-1]))
         result = self.evaluate()
         self.assertTrue(result["ok"], result)
-        self.assertEqual((result["kind"], result["pending"]), ("release", []))
+        self.assertEqual(result["kind"], "release")
+        # The other routes are reported, but a release does not wait for them.
+        self.assertIn("pi/wsl", result["pending"])
+
+    def test_the_whole_reviewed_matrix_passes(self):
+        self.cells = copy.deepcopy(ALL_CELLS)
+        self.receipts = [self.receipt(cell) for cell in self.cells]
+        self.retarget(ref="refs/tags/v0.5.0")
+        result = self.evaluate()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(
+            (len(result["passed"]), result["pending"]), (len(ALL_CELLS), [])
+        )
 
     def test_branch_dispatch_is_only_a_rehearsal(self):
         self.retarget(event="workflow_dispatch", ref="refs/heads/feature")

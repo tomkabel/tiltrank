@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run one documented install route in a throwaway home and write a receipt.
+"""Run one host's documented install routes in throwaway homes; write receipts.
 
     live_install.py resolve --ref refs/heads/main
-    live_install.py tools --route pi --prefix DIR [--latest]
-    live_install.py run --route pi --prefix DIR --ref REF --sha SHA --out FILE
+    live_install.py tools --host pi --prefix DIR [--latest]
+    live_install.py run --host pi --prefix DIR --ref REF --sha SHA --out DIR
 
 The commands install the published default branch, never this checkout. The
 checkout supplies only the reviewed matrix, the demo payload and the expected
@@ -16,12 +16,15 @@ import hashlib
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,18 +36,24 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 CACHES = {"__pycache__", ".ruff_cache"}
 SYSTEM = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
+if "microsoft" in platform.release().lower():
+    SYSTEM = "wsl"
 WINDOWS = SYSTEM == "windows"
-# Where each host keeps user skills, and the JSON file its installer edits.
-HOSTS = {
-    "pi": (".pi/agent", ".pi/agent/settings.json", {"theme": "dark"}),
-    "claude": (".claude", ".claude/settings.json", {"env": {"SENTINEL": "1"}}),
-    "codex": (".agents", ".agents/.skill-lock.json", None),
-    "hermes": (
-        "AppData/Local/hermes" if WINDOWS else ".hermes",
-        ".agents/.skill-lock.json",
-        None,
-    ),
+HERMES_HOME = "AppData/Local/hermes" if WINDOWS else ".hermes"
+# Per route: whether the host's folder is under the home or the project, that
+# folder, and a JSON file the installer edits with the content it starts from.
+SETTINGS = {"env": {"SENTINEL": "1"}}
+PLACES = {
+    "pi": ("home", ".pi/agent", ".pi/agent/settings.json", {"theme": "dark"}),
+    "claude": ("home", ".claude", ".claude/settings.json", SETTINGS),
+    "claude-gh": ("project", ".claude", ".claude/settings.json", SETTINGS),
+    "claude-project": ("project", ".claude", "skills-lock.json", "project lock"),
+    "codex": ("home", ".agents", ".agents/.skill-lock.json", "user lock"),
+    "codex-project": ("project", ".agents", "skills-lock.json", "project lock"),
+    "hermes": ("home", HERMES_HOME, ".agents/.skill-lock.json", "user lock"),
 }
+for _trial in ("pi", "claude", "hermes"):
+    PLACES[f"{_trial}-trial"] = PLACES[_trial]
 # What a correct install shows. The receipt judge uses the same values.
 PI = {"skill": 1, "panel": 1, "tool": 1, "factories": 0}
 SCORER = {
@@ -55,18 +64,29 @@ SCORER = {
     "excluded_label": "Managed auth SaaS",
     "invalid_score_exit": 1,
 }
-FOREIGN_LOCK = {
-    "version": 3,
-    "skills": {
-        "unrelated": {
-            "source": "example/unrelated",
-            "sourceType": "github",
-            "sourceUrl": "https://github.com/example/unrelated.git",
-            "skillPath": "skills/unrelated/SKILL.md",
-            "skillFolderHash": "0" * 40,
-            "installedAt": "2026-01-01T00:00:00.000Z",
-            "updatedAt": "2026-01-01T00:00:00.000Z",
-        }
+FOREIGN = {
+    "source": "example/unrelated",
+    "sourceType": "github",
+    "skillPath": "skills/unrelated/SKILL.md",
+}
+LOCKS = {
+    "user lock": {
+        "version": 3,
+        "skills": {
+            "unrelated": {
+                **FOREIGN,
+                "sourceUrl": "https://github.com/example/unrelated.git",
+                "skillFolderHash": "0" * 40,
+                "installedAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+            }
+        },
+    },
+    "project lock": {
+        "version": 2,
+        "skills": {
+            "unrelated": {**FOREIGN, "commit": "0" * 40, "computedHash": "0" * 64}
+        },
     },
 }
 
@@ -89,19 +109,33 @@ def sha256(data):
 
 
 def load_matrix(path=MATRIX):
-    """Return (core, cells): one cell per route and OS, tool pins filled in."""
+    """Return (scope, cells): one cell per route and OS, tool pins filled in."""
     spec = json.loads(Path(path).read_text(encoding="utf-8"))
     cells = [
         {
             **cell,
             "os": system,
-            "tools": {name: spec["tools"][name] for name in cell["tools"]},
+            "tools": {n: pin_for(spec["tools"][n], system) for n in cell["tools"]},
         }
-        for system in spec["core"]["os"]
+        for system in ("linux", "macos", "windows", "wsl")
         for cell in spec["cells"]
         if system in cell["os"]
     ]
-    return spec["core"], cells
+    return {"core": spec["core"], "extra": spec["extra"]}, cells
+
+
+def pin_for(pin, system):
+    """A GitHub release has one archive, so one digest, per system."""
+    if "digests" not in pin:
+        return pin
+    rest = {k: v for k, v in pin.items() if k != "digests"}
+    return {**rest, "digest": pin["digests"][system]}
+
+
+def host_cells(host, system=SYSTEM):
+    cells = [c for c in load_matrix()[1] if (c["host"], c["os"]) == (host, system)]
+    require(cells, f"no reviewed cell for {host} on {system}")
+    return cells
 
 
 def find_cell(route, system=SYSTEM):
@@ -111,16 +145,35 @@ def find_cell(route, system=SYSTEM):
     raise InstallError(f"no reviewed cell for {route} on {system}")
 
 
-def installed_hash(path):
+def file_hashes(files, route):
+    """Hash file contents by name.
+
+    `gh skill install` rewrites the frontmatter to add its own tracking fields,
+    so for that route the body and the fields a host reads are hashed apart.
+    """
+    hashes = {}
+    for name, data in files.items():
+        if route != "claude-gh" or name != f"{SKILL}/SKILL.md":
+            hashes[name] = sha256(data)
+            continue
+        _, front, body = re.split(rb"(?m)^---\n", data, maxsplit=2)
+        hashes[f"{name}#body"] = sha256(body.strip())
+        for field in (b"name", b"description"):
+            found = re.findall(rb"(?m)^" + field + rb": .*$", front)
+            hashes[f"{name}#{field.decode()}"] = sha256(b"\n".join(found))
+    return hashes
+
+
+def installed_bytes(path):
     """Git for Windows checks text out with CRLF, so that alone is no difference."""
     data = path.read_bytes()
-    return sha256(data.replace(b"\r\n", b"\n") if WINDOWS else data)
+    return data.replace(b"\r\n", b"\n") if WINDOWS else data
 
 
-def source_hashes(sha, route, root=ROOT):
+def source_hashes(sha, cell, root=ROOT):
     """Hash the shipped files at a commit, straight from git."""
     require(SHA.fullmatch(sha), "invalid source SHA")
-    paths = [SKILL] + ([EXTENSION] if route == "pi" else [])
+    paths = [SKILL] + ([EXTENSION] if cell["host"] == "pi" else [])
     data = subprocess.run(
         # Without the setting, archive on Windows converts to CRLF like checkout.
         ["git", "-C", str(root), "-c", "core.autocrlf=false", "archive"]
@@ -129,7 +182,8 @@ def source_hashes(sha, route, root=ROOT):
         capture_output=True,
     ).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        return {m.name: sha256(tar.extractfile(m).read()) for m in tar if m.isfile()}
+        files = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+    return file_hashes(files, cell["route"])
 
 
 def resolve(ref):
@@ -228,12 +282,57 @@ def install_hermes(pin, prefix, latest):
     return {**pin, "version": version, "digest": commit}
 
 
-def install_tools(route, prefix, latest=False):
+def install_release(pin, prefix, latest):
+    """The GitHub CLI: one binary out of a release archive."""
+    version = pin["version"]
+    base = f"https://github.com/{pin['release']}/releases"
+    if latest:
+        with urllib.request.urlopen(f"{base}/latest", timeout=60) as page:
+            version = page.url.rsplit("/v", 1)[1]
+    arm = platform.machine().lower() in ("arm64", "aarch64")
+    name = {
+        "linux": "linux_amd64.tar.gz",
+        "macos": f"macOS_{'arm64' if arm else 'amd64'}.zip",
+        "windows": "windows_amd64.zip",
+    }[SYSTEM]
+    url = f"{base}/download/v{version}/gh_{version}_{name}"
+    print("+ download", url, flush=True)
+    with urllib.request.urlopen(url, timeout=300) as response:
+        data = response.read()
+    digest = sha256(data)
+    require(
+        latest or digest == pin["digest"],
+        f"{url} has digest {digest}, reviewed {pin['digest']}",
+    )
+    binary = "gh.exe" if WINDOWS else "gh"
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            (member,) = [n for n in archive.namelist() if n.endswith(f"bin/{binary}")]
+            content = archive.read(member)
+    else:
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            (member,) = [n for n in archive.getnames() if n.endswith(f"bin/{binary}")]
+            content = archive.extractfile(member).read()
+    target = tool_dirs(prefix)[0] / binary
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    target.chmod(0o755)
+    return {**pin, "version": version, "digest": digest}
+
+
+def install_tools(host, prefix, latest=False):
     prefix = Path(prefix).resolve()
     prefix.mkdir(parents=True, exist_ok=True)
     installed = {}
-    for name, pin in find_cell(route)["tools"].items():
-        install = install_npm if "npm" in pin else install_hermes
+    pins = {n: pin for cell in host_cells(host) for n, pin in cell["tools"].items()}
+    for name, pin in pins.items():
+        install = (
+            install_npm
+            if "npm" in pin
+            else install_hermes
+            if "git" in pin
+            else install_release
+        )
         installed[name] = install(pin, prefix, latest)
         if latest and installed[name]["version"] != pin["version"]:
             print(f"::notice::{name} {pin['version']} -> {installed[name]['version']}")
@@ -272,27 +371,39 @@ def codex_skill_paths(text):
 
 
 class Route:
-    def __init__(self, cell, prefix, base):
-        self.cell, self.route = cell, cell["route"]
+    def __init__(self, cell, prefix, base, sha):
+        self.cell, self.route, self.sha = cell, cell["route"], sha
+        self.host = cell["host"]
+        self.trial = self.route.endswith("-trial")
+        self.launch = []  # arguments that load the skill for one session
         self.prefix = Path(prefix).resolve()
         self.base = Path(base).resolve()
         self.home = self.base / "home with spaces"
-        if WINDOWS and self.route == "codex":
+        self.real_profile = WINDOWS and self.host == "codex"
+        if self.real_profile:
             self.home = self.runner_profile()
         self.project = self.base / "consumer project"
+        self.checkout = self.base / "reviewed checkout"
+        self.trial_home = None
         self.project.mkdir(parents=True)
+        self.home.mkdir(exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         self.steps = []
-        root, config, seed = HOSTS[self.route]
-        self.config = self.home / config
+        where, folder, config, seed = PLACES[self.route]
+        root = self.home if where == "home" else self.project
+        self.folder = root / folder
+        self.config = root / config
         self.config.parent.mkdir(parents=True, exist_ok=True)
-        self.seed = FOREIGN_LOCK if seed is None else seed
+        self.seed = LOCKS[seed] if isinstance(seed, str) else seed
         self.config.write_text(json.dumps(self.seed), encoding="utf-8")
-        host = self.home / root
         self.sentinels = {
-            "skill": host / "skills/unrelated/SKILL.md",
-            "package": host / "unrelated-package/package.json",
+            "skill": self.folder / "skills/unrelated/SKILL.md",
+            "package": self.folder / "unrelated-package/package.json",
             "external": self.base / "external/notes.txt",
         }
+        if self.route == "hermes-trial":
+            # The guide promises that a trial leaves a shared, edited copy alone.
+            self.sentinels["external"] = self.home / ".agents/skills/tiltrank/SKILL.md"
         for name, path in self.sentinels.items():
             path.parent.mkdir(parents=True)
             path.write_text(
@@ -351,7 +462,17 @@ class Route:
             for name, path in self.sentinels.items()
         }
 
+    def clean_up(self):
+        """Only what this route created: runner_profile found neither folder."""
+        if self.real_profile:
+            for name in (".agents", ".codex"):
+                shutil.rmtree(self.home / name, ignore_errors=True)
+
     def command(self, argv, stdin="", ok=(0,)):
+        env = self.env
+        if argv[0] == "gh" and os.environ.get("GH_READ_TOKEN"):
+            # Read-only, and for this one process: no agent CLI ever sees it.
+            env = {**env, "GH_TOKEN": os.environ["GH_READ_TOKEN"]}
         try:
             done = subprocess.run(
                 executable(argv, self.env["PATH"]),
@@ -360,8 +481,8 @@ class Route:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                env=self.env,
-                cwd=self.project,
+                env=env,
+                cwd=self.checkout if self.checkout.exists() else self.project,
                 timeout=180,
             )
             code, out, err = done.returncode, done.stdout, done.stderr
@@ -395,7 +516,7 @@ class Route:
 
     def discover(self):
         """Ask the host what it loads. Returns (skill directories, pi counts)."""
-        return getattr(self, "discover_" + self.route)()
+        return getattr(self, "discover_" + self.host)()
 
     def discover_pi(self):
         sys.path.insert(0, str(ROOT / SKILL / "scripts"))
@@ -404,7 +525,9 @@ class Route:
         probe = self.base / "probe.ts"
         probe.write_text(PI_PROBE, encoding="utf-8")
         out = self.command(
-            ["pi", "--offline", "--mode", "rpc", "--no-session", "-e", str(probe)],
+            # A trial downloads the package at startup, so it cannot be offline.
+            ["pi", *(self.launch or ["--offline"]), "--mode", "rpc"]
+            + ["--no-session", "-e", str(probe)],
             '{"type":"get_commands"}\n{"type":"prompt","message":"/tiltrank-probe"}\n',
         )
         commands = tools = None
@@ -446,17 +569,44 @@ class Route:
         return folders, found
 
     def discover_claude(self):
-        plugins = json.loads(self.command(["claude", "plugin", "list", "--json"]))
-        found = []
-        for plugin in plugins:
-            if plugin["id"].split("@")[0] == "tiltrank" and plugin["enabled"]:
-                details = self.command(["claude", "plugin", "details", plugin["id"]])
-                require(
-                    re.search(r"Skills \(1\)\s+tiltrank\b", details),
-                    "claude does not list exactly the tiltrank skill",
-                )
-                found += Path(plugin["installPath"]).rglob("tiltrank/SKILL.md")
-        return [path.parent for path in found], None
+        """Start a session. Logged out, Claude lists its skills and calls no model."""
+        base = ["claude", *self.launch]
+        out = self.command(
+            [*base, "-p", "hello", "--output-format", "stream-json", "--verbose"],
+            ok=(0, 1),
+        )
+        events = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+        start = next((e for e in events if e.get("subtype") == "init"), None)
+        require(start, "claude started no session")
+        require(start["apiKeySource"] == "none", "claude must be logged out")
+        skills = start["skills"]
+        if not self.checkout.exists():
+            require("unrelated" in skills, "claude lost the sentinel skill")
+        names = [name for name in skills if name.split(":")[-1] == "tiltrank"]
+        plugins = json.loads(self.command([*base, "plugin", "list", "--json"]))
+        folders = [
+            path.parent
+            for plugin in plugins
+            if plugin["id"].split("@")[0] == "tiltrank" and plugin["enabled"]
+            for path in Path(plugin["installPath"]).rglob("tiltrank/SKILL.md")
+        ]
+        folders += [
+            path.parent for path in self.folder.glob("skills/tiltrank/SKILL.md")
+        ]
+        require(
+            len(names) == len(folders), f"claude lists {names}, found {len(folders)}"
+        )
+        if self.route == "claude-gh" and folders:
+            argv = ["gh", "skill", "list", "--agent", "claude-code", "--scope"]
+            argv += ["project", "--json", "skillName,version,pinned"]
+            listed = [
+                x
+                for x in json.loads(self.command(argv))
+                if x["skillName"] == "tiltrank"
+            ]
+            want = [{"skillName": "tiltrank", "version": self.sha, "pinned": True}]
+            require(listed == want, f"gh lists {listed}")
+        return folders, None
 
     def discover_codex(self):
         items = json.loads(self.command(["codex", "debug", "prompt-input"]))
@@ -479,25 +629,63 @@ class Route:
 
     def discover_hermes(self):
         table = self.command(["hermes", "skills", "list", "--enabled-only"])
-        require(re.search(r"│\s*unrelated\s*│", table), "hermes lost the sentinel")
+        home = self.folder
+        if "HERMES_HOME" in self.env:
+            home = self.trial_home
+        else:
+            require(re.search(r"│\s*unrelated\s*│", table), "hermes lost the sentinel")
         rows = len(re.findall(r"│\s*tiltrank\s*│", table))
-        skills = self.home / HOSTS["hermes"][0] / "skills"
-        folders = [path.parent for path in skills.rglob("tiltrank/SKILL.md")]
+        folders = [p.parent for p in (home / "skills").rglob("tiltrank/SKILL.md")]
         require(rows == len(folders), f"hermes lists {rows} of {len(folders)} copies")
         return folders, None
 
     def loaded_hashes(self, folder):
         """Hash every installed file; extra and missing files both show up."""
         folder = folder.resolve()
-        require(folder.is_relative_to(self.home), f"loaded outside the home: {folder}")
-        hashes = {
-            f"{SKILL}/{path.relative_to(folder).as_posix()}": installed_hash(path)
+        require(
+            folder.is_relative_to(self.home) or folder.is_relative_to(self.base),
+            f"loaded outside the scratch folders: {folder}",
+        )
+        files = {
+            f"{SKILL}/{path.relative_to(folder).as_posix()}": installed_bytes(path)
             for path in folder.rglob("*")
             if path.is_file() and not CACHES & set(path.parts)
         }
-        if self.route == "pi":
-            hashes[EXTENSION] = installed_hash(folder.parents[1] / EXTENSION)
-        return hashes
+        if self.host == "pi":
+            files[EXTENSION] = installed_bytes(folder.parents[1] / EXTENSION)
+        return file_hashes(files, self.route)
+
+    def install(self, repeat=False):
+        if self.route == "claude-trial" and not self.checkout.exists():
+            clone = ["git", "clone", "-q", REPOSITORY, str(self.checkout)]
+            self.command(clone)
+            self.command(["git", "checkout", "-q", self.sha])
+        if self.route == "hermes-trial":
+            if not repeat:
+                # A new folder per trial, as `mktemp -d` in the guide. The old one
+                # is only left behind: Hermes can still have files open in it.
+                self.trial_home = Path(tempfile.mkdtemp("", "trial ", self.base))
+            self.env["HERMES_HOME"] = str(self.trial_home)
+        if self.cell["scope"] == "session":
+            self.launch = self.cell["install"][0][1:]
+            return
+        refused = self.cell.get("repeat_refused") if repeat else None
+        for argv in self.cell["install"]:
+            argv = [self.sha if word == "COMMIT_SHA" else word for word in argv]
+            self.command(argv, ok=(1,) if refused else (0,))
+            require(
+                not refused or refused in self.steps[-1]["tail"],
+                f"repeat did not say {refused!r}",
+            )
+
+    def remove(self):
+        self.launch = []
+        for argv in self.cell["remove"]:
+            self.command(argv)
+        if self.route == "hermes-trial":
+            del self.env["HERMES_HOME"]
+        if self.route == "claude-gh":  # gh has no removal command
+            shutil.rmtree(self.folder / "skills/tiltrank")
 
     def score(self, folder):
         script = str(folder / "scripts/rubric.py")
@@ -540,21 +728,17 @@ class Route:
             require(not changed, f"{stage}: loaded files differ from source: {changed}")
             return folders[0]
 
-        def perform(action):
-            for argv in self.cell[action]:
-                self.command(argv)
-
         observe("initial", 0)
-        perform("install")
+        self.install()
         scorer = receipt["scorer"] = self.score(observe("install", 1))
         require(scorer == SCORER, f"unexpected scorer result: {scorer}")
-        perform("install")
+        self.install(repeat=True)
         observe("repeat", 1)
-        perform("remove")
+        self.remove()
         observe("remove", 0)
-        perform("install")
+        self.install()
         observe("reinstall", 1)
-        perform("remove")
+        self.remove()
         after = self.sentinel_hashes()
         receipt["sentinels"] = {k: [before[k], after[k]] for k in before}
         require(before == after, "a sentinel file changed")
@@ -566,7 +750,8 @@ class Route:
 def run_route(cell, prefix, ref, sha, expected, context, resolver=resolve):
     """Run every step and return the receipt, failed or not."""
     receipt = {
-        **{k: cell[k] for k in ("route", "os", "scope", "tools", "install", "remove")},
+        **{k: cell[k] for k in ("route", "host", "os", "scope", "tools")},
+        **{k: cell[k] for k in ("install", "remove")},
         **context,
         "sha": sha,
         "utc": utc_now(),
@@ -580,7 +765,7 @@ def run_route(cell, prefix, ref, sha, expected, context, resolver=resolve):
     ) as tmp:
         route = None
         try:
-            route = Route(cell, prefix, tmp)
+            route = Route(cell, prefix, tmp, sha)
             receipt["resolved_before"] = resolver(ref)
             require(receipt["resolved_before"] == sha, f"{ref} moved before the run")
             route.execute(receipt, expected)
@@ -592,6 +777,8 @@ def run_route(cell, prefix, ref, sha, expected, context, resolver=resolve):
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
             receipt["error"] = f"unreadable host output: {exc!r}"
         receipt["steps"] = route.steps if route else []
+        if route:
+            route.clean_up()
         receipt["utc"] = utc_now()
     return receipt
 
@@ -611,11 +798,11 @@ def main():
     sub = commands.add_parser("resolve")
     sub.add_argument("--ref", required=True)
     sub = commands.add_parser("tools")
-    sub.add_argument("--route", required=True)
+    sub.add_argument("--host", required=True)
     sub.add_argument("--prefix", type=Path, required=True)
     sub.add_argument("--latest", action="store_true")
     sub = commands.add_parser("run")
-    sub.add_argument("--route", required=True)
+    sub.add_argument("--host", required=True)
     sub.add_argument("--prefix", type=Path, required=True)
     sub.add_argument("--ref", required=True)
     sub.add_argument("--sha", required=True)
@@ -625,30 +812,32 @@ def main():
         print(resolve(args.ref))
         return 0
     if args.command == "tools":
-        install_tools(args.route, args.prefix, args.latest)
+        install_tools(args.host, args.prefix, args.latest)
         return 0
-    cell = find_cell(args.route)
     # What `tools` really installed: the pins, or the newest for a drift run.
     # The aggregate compares this with the reviewed pins.
-    cell["tools"] = json.loads((args.prefix / "tools.json").read_text(encoding="utf-8"))
-    receipt = run_route(
-        cell,
-        args.prefix,
-        args.ref,
-        args.sha,
-        source_hashes(args.sha, args.route),
-        {
-            "event": os.environ.get("GITHUB_EVENT_NAME", "local"),
-            "ref": os.environ.get("GITHUB_REF", "local"),
-            "run_url": run_url(),
-        },
-    )
-    args.out.write_text(json.dumps(receipt, indent=1) + "\n", encoding="utf-8")
-    if receipt["status"] != "success":
-        print(f"::error::{args.route}: {receipt['error']}")
-        return 1
-    print(f"{args.route}: install, repeat, remove and reinstall passed at {args.sha}")
-    return 0
+    installed = json.loads((args.prefix / "tools.json").read_text(encoding="utf-8"))
+    context = {
+        "event": os.environ.get("GITHUB_EVENT_NAME", "local"),
+        "ref": os.environ.get("GITHUB_REF", "local"),
+        "run_url": run_url(),
+    }
+    args.out.mkdir(parents=True, exist_ok=True)
+    failed = 0
+    for cell in host_cells(args.host):
+        cell["tools"] = {name: installed[name] for name in cell["tools"]}
+        expected = source_hashes(args.sha, cell)
+        print(f"::group::{cell['route']} on {cell['os']}", flush=True)
+        receipt = run_route(cell, args.prefix, args.ref, args.sha, expected, context)
+        print("::endgroup::")
+        path = args.out / f"{cell['route']}-{cell['os']}.json"
+        path.write_text(json.dumps(receipt, indent=1) + "\n", encoding="utf-8")
+        if receipt["status"] == "success":
+            print(f"{cell['route']}: passed at {args.sha}")
+        else:
+            failed = 1
+            print(f"::error::{cell['route']}: {' '.join(receipt['error'].split())}")
+    return failed
 
 
 if __name__ == "__main__":
