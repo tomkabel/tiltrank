@@ -1,13 +1,17 @@
 """Hermetic checkout and cohort evidence tests. No hosts or observer are run."""
 
+import contextlib
 import hashlib
+import io
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import check_trace
 import cohort_evidence
@@ -245,6 +249,141 @@ class CohortEvidenceTests(unittest.TestCase):
         self.assertEqual(
             report["rule_counts"], {MARKER: 1, "RECOMMENDED_MATCHES_TOP": 1}
         )
+
+    def live_run(self, script, reported=True, plugins=None, hang=False):
+        """run_live with a fake claude that executes `script` for real."""
+        payload = json.dumps(
+            {
+                "choices": [
+                    {
+                        "label": label,
+                        "evidence": 90,
+                        "scores": {
+                            "fit_to_constraints": 60,
+                            "reversibility": rating,
+                            "precedent": rating,
+                        },
+                    }
+                    for label, rating in (("A", 90), ("B", 20))
+                ]
+            }
+        )
+
+        def adapter(prompt, cwd, env, timeout):
+            if not reported:
+                env = {k: v for k, v in env.items() if k != "TILTRANK_LOG_IDENTITY"}
+            # Python 3.10 on Windows cannot start without it.
+            root = {k: v for k, v in os.environ.items() if k.upper() == "SYSTEMROOT"}
+            done = subprocess.run(
+                [sys.executable, str(script), "--json"],
+                input=payload,
+                env={**env, **root},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            loaded = plugins or [check_trace.CLAUDE_PLUGIN_ROOT]
+            init = {
+                "type": "system",
+                "subtype": "init",
+                "plugins": [{"name": "tiltrank", "path": str(p)} for p in loaded],
+            }
+            if hang:
+                raise subprocess.TimeoutExpired("claude", timeout, json.dumps(init))
+            text = '```json\n{"events": []}\n```'
+            reply = {
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": text}]},
+            }
+            # Only the claude binary is fake: its stream goes through the real
+            # adapter, which has its own way out for a wrong plugin.
+            stream = self.root / "stream.jsonl"
+            stream.write_text(
+                "\n".join(map(json.dumps, (init, reply))), encoding="utf-8"
+            )
+            show = "import sys; print(open(sys.argv[1], encoding='utf-8').read())"
+            cmd = [sys.executable, "-c", show, str(stream)]
+            with mock.patch.object(check_trace, "_claude_cmd", return_value=cmd):
+                return check_trace._claude_adapter(prompt, cwd, {**env, **root}, 60)
+
+        out = self.root / f"campaign-{len(list(self.root.iterdir()))}"
+        printed = io.StringIO()
+        with mock.patch.dict(check_trace.DRIVERS, {"claude": adapter}):
+            with contextlib.redirect_stdout(printed):
+                code = check_trace.run_live("", 1, out, 0.1, "clear-winner")
+        row = check_trace.load_attempts(out / "attempts.jsonl")[0]
+        trace = json.loads((out / "clear-winner.0.json").read_text(encoding="utf-8"))
+        return code, row, trace, printed.getvalue()
+
+    def test_live_run_binds_the_executed_scorer(self):
+        root = check_trace.CLAUDE_PLUGIN_ROOT
+        _, row, trace, printed = self.live_run(root / "tiltrank/scripts/rubric.py")
+        self.assertIn(row["outcome_class"], ("evaluated_clean", "evaluated_broken"))
+        want = cohort_evidence._reference_identity(root.parent, "x")
+        for field in set(want) - {"revision"}:
+            self.assertEqual(trace["execution"][field], want[field])
+        self.assertEqual(row["commit"], trace["execution"]["revision"])
+        self.assertRegex(printed, "executed this checkout at|paths and bytes match")
+
+    def test_live_run_rejects_every_other_copy(self):
+        plugin = check_trace.CLAUDE_PLUGIN_ROOT
+        own = plugin / "tiltrank/scripts/rubric.py"
+        copy = self.root / "other/skills"
+        for name in (
+            ".claude-plugin/plugin.json",
+            "tiltrank/SKILL.md",
+            "tiltrank/scripts/rubric.py",
+        ):
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(plugin / name, copy / name)
+        other = copy / "tiltrank/scripts/rubric.py"
+        for label, arguments, reason in (
+            ("same bytes, other path", {"script": other}, "rubric_path"),
+            ("silent copy", {"script": own, "reported": False}, "did not report"),
+            ("other plugin", {"script": own, "plugins": [copy]}, "plugin_path"),
+            (
+                "two plugins, ours first",
+                {"script": own, "plugins": [plugin, copy]},
+                "several tiltrank plugins",
+            ),
+            (
+                "two plugins, ours last",
+                {"script": own, "plugins": [copy, plugin]},
+                "several tiltrank plugins",
+            ),
+        ):
+            with self.subTest(label):
+                code, row, trace, printed = self.live_run(**arguments)
+                self.assertEqual(code, 1)
+                self.assertEqual(trace["error"], "wrong_checkout")
+                self.assertIn(reason, trace["error_detail"])
+                # Never evidence for or against the skill.
+                self.assertEqual(row["outcome_class"], "unavailable_driver")
+                self.assertIn("REJECTED", printed)
+
+    def test_a_wrong_copy_is_refused_even_when_the_run_times_out(self):
+        own = check_trace.CLAUDE_PLUGIN_ROOT / "tiltrank/scripts/rubric.py"
+        code, row, trace, printed = self.live_run(own, hang=True)
+        self.assertEqual(row["outcome_class"], "timeout")
+        self.assertNotIn("identity_error", trace)
+        self.assertNotIn("REJECTED", printed)
+        code, row, trace, printed = self.live_run(own, hang=True, reported=False)
+        self.assertEqual((code, row["outcome_class"]), (1, "timeout"))
+        self.assertIn("did not report", trace["identity_error"])
+        self.assertIn("REJECTED", printed)
+
+    def test_a_half_written_row_is_not_a_run(self):
+        log = self.root / "x.log"
+        log.write_text('{"a": 1}\n{"b": ', encoding="utf-8")
+        self.assertEqual(check_trace._logged_runs(log), [{"a": 1}])
+
+    def test_one_run_may_not_mix_copies(self):
+        runs = [
+            {"executed": {"path": "/a/rubric.py", "sha256": "1"}},
+            {"executed": {"path": "/b/rubric.py", "sha256": "1"}},
+        ]
+        with self.assertRaisesRegex(ValueError, "several rubric copies"):
+            cohort_evidence.observe_execution(self.checkout, None, runs)
 
     def test_cli_reads_existing_jsonl_and_versioned_files(self):
         self.add_run("evaluated_clean")

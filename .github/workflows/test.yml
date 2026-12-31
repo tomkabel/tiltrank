@@ -43,6 +43,9 @@ jobs:
       - name: protocol assertions (offline fixtures)
         run: python3 skills/tiltrank/scripts/eval/check_trace.py
 
+      - name: cohort and execution identity tests
+        run: python3 skills/tiltrank/scripts/eval/test_cohort_evidence.py
+
       - name: phase 11 measurement verifier
         run: python3 verification/phase11.py
       - name: phase 12 host/evidence/isolated verifier
@@ -133,6 +136,8 @@ jobs:
         run: python skills/tiltrank/scripts/test_rubric.py
       - name: protocol assertions (offline fixtures)
         run: python skills/tiltrank/scripts/eval/check_trace.py
+      - name: cohort and execution identity tests
+        run: python skills/tiltrank/scripts/eval/test_cohort_evidence.py
       - name: phase 11 measurement verifier
         run: python verification/phase11.py
       - name: phase 12 host/evidence/isolated verifier

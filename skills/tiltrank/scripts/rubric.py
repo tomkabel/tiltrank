@@ -1861,6 +1861,17 @@ def _append_record(target: Path, record: Mapping[str, object]) -> None:
     file, so the message never claims the row was recorded or that the file
     is unchanged.
     """
+    if os.environ.get("TILTRANK_LOG_IDENTITY") == "1":
+        # The live eval must know which copy ran, and only the running copy can
+        # say. Off by default: a user's log should not carry local paths.
+        script = Path(__file__).resolve()
+        record = {
+            **record,
+            "executed": {
+                "path": str(script),
+                "sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+            },
+        }
     line = json.dumps(record, ensure_ascii=False) + "\n"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)

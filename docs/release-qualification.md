@@ -143,6 +143,15 @@ wrong-checkout fixture and keep a clear-winner smoke check. A plugin-init
 match confirms the loaded plugin path. Evidence of executed rubric identity
 must also accompany it. [#55](https://github.com/tomkabel/tiltrank/issues/55)
 
+A live Claude run does this itself. `rubric.py` reports the path and digest of
+the file that is executing, which only the live eval turns on, and the session
+reports the plugin path. If a logged run came from any other copy, or from a copy
+that did not report itself, the attempt is recorded as `wrong_checkout`, is never
+scored and fails the campaign. A timed-out attempt stays a timeout, but the same
+evidence still fails the campaign. A copy that logs nothing looks the same as no
+activation: it is not scored and counts against the activation gate. Each campaign folder gets `schedule.json` and `observations.json` for
+the reader below. The Hermes and pi drivers do not bind execution yet.
+
 The offline cohort reader accepts existing attempt JSONL plus a versioned
 schedule and observer file. Its module documentation defines those inputs.
 It compares execution paths and source hashes, reconciles the schedule, and
