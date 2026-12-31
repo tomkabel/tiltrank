@@ -97,7 +97,7 @@ jobs:
     needs: local-validation
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -114,8 +114,7 @@ jobs:
           fetch-depth: 0
       - name: Install Ubuntu, Node.js and uv
         run: |
-          wsl --install -d Ubuntu-24.04 --no-launch
-          wsl -d Ubuntu-24.04 -u root -- bash -s <<'EOF'
+          setup=$(cat <<'EOF'
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
           apt-get -qq update
@@ -128,7 +127,23 @@ jobs:
           tar -xJf "$file" -C /usr/local --strip-components=1
           pip install -q --break-system-packages --root-user-action=ignore uv==0.14.0
           EOF
+          )
+          # Setup takes about two minutes but can hang. Only setup is retried:
+          # a failed install test is a result, not a flake.
+          for attempt in 1 2 3; do
+            echo "attempt $attempt: distribution"
+            timeout 240 wsl --install -d Ubuntu-24.04 --no-launch || true
+            echo "attempt $attempt: packages"
+            if timeout 240 wsl -d Ubuntu-24.04 -u root -- bash -s <<<"$setup"; then
+              exit 0
+            fi
+            timeout 60 wsl --shutdown || true
+            timeout 60 wsl --unregister Ubuntu-24.04 || true
+          done
+          echo "::error::WSL setup failed three times; no install was tested"
+          false
       - name: Install, repeat, score, remove, reinstall
+        timeout-minutes: 12
         run: |
           wsl -d Ubuntu-24.04 -u root -- bash -s <<'EOF'
           set -uo pipefail
