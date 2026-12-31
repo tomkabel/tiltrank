@@ -21,9 +21,7 @@ class JudgeTest(unittest.TestCase):
             (j.ROOT / "skills/.claude-plugin/plugin.json").read_text(encoding="utf-8")
         )
         cls.package = json.loads((j.ROOT / "package.json").read_text(encoding="utf-8"))
-        cls.version = json.loads(
-            (j.ROOT / ".github/install-matrix.json").read_text(encoding="utf-8")
-        )["skills"]["version"]
+        cls.version = None
 
     def check(self, raw, guide):
         return j.contract(
@@ -51,27 +49,27 @@ class JudgeTest(unittest.TestCase):
             ),
             "C3 scope": (
                 self.raw.replace(
-                    "claude plugin marketplace add " + j.REPO,
-                    "claude plugin marketplace add " + j.REPO + " -y",
+                    "/plugin marketplace add " + j.REPO,
+                    "/plugin marketplace add " + j.REPO + " -y",
                     1,
                 ),
                 self.guide,
             ),
-            "C4 pin and v2 lock": (
+            "C4 installer": (
                 self.raw,
-                self.guide.replace("skills@1.11.0", "skills@0.0.1"),
+                self.guide.replace("npx skills add", "npx skills@1.11.0 add", 1),
             ),
             "C5 Claude": (
-                self.raw.replace("claude plugin list", "claude plugin status"),
-                self.guide.replace("claude plugin list", "claude plugin status"),
+                self.raw.replace("/plugin list", "/plugin status"),
+                self.guide.replace("/plugin list", "/plugin status"),
             ),
             "C6 Pi": (
                 self.raw.replace("pi install " + j.PI, "pi install invalid"),
                 self.guide.replace("pi install " + j.PI, "pi install invalid"),
             ),
             "C7 Hermes": (
-                self.raw.replace("hermes skills inspect", "hermes skills search"),
-                self.guide.replace("hermes skills inspect", "hermes skills search"),
+                self.raw.replace("/skills inspect", "/skills search"),
+                self.guide.replace("/skills inspect", "/skills search"),
             ),
             "C8 public layout": (
                 self.raw,
@@ -103,8 +101,8 @@ class JudgeTest(unittest.TestCase):
 
     def test_rewording_and_receipts(self):
         raw = self.raw.replace("Python 3.10+", "Python 3.10 or later")
-        guide = self.guide.replace("(version 2)", "(v2)").replace(
-            "Run these in your shell.", "Use the following commands in your terminal."
+        guide = self.guide.replace(
+            "Run these in a Codex session.", "Enter the following in Codex."
         )
         self.assertTrue(all(self.check(raw, guide).values()))
         checks = j.contract(
@@ -112,11 +110,9 @@ class JudgeTest(unittest.TestCase):
         )
         self.assertFalse(checks["C1 remote cycle"])
         self.assertFalse(checks["C10 native Windows"])
-        self.assertFalse(
-            j.contract(raw, guide, self.market, self.plugin, self.package, None)[
-                "C4 pin and v2 lock"
-            ]
-        )
+        project = guide.replace("--agent codex -g -y", "--agent codex -y")
+        self.assertNotEqual(project, guide)
+        self.assertFalse(self.check(raw, project)["C4 installer"])
 
     def test_claude_plugin_layout(self):
         market = json.loads(json.dumps(self.market))
@@ -144,8 +140,8 @@ class JudgeTest(unittest.TestCase):
             j.tripwires(
                 j.metrics(
                     self.raw.replace(
-                        "claude plugin marketplace add " + j.REPO,
-                        "claude plugin marketplace add " + j.REPO + " -y",
+                        "/plugin marketplace add " + j.REPO,
+                        "/plugin marketplace add " + j.REPO + " -y",
                         1,
                     )
                 )

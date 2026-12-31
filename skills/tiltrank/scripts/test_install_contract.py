@@ -50,9 +50,9 @@ def quickstart() -> str:
 def test_primary_command_is_skills_add() -> None:
     section = quickstart()
     for command in (
-        "claude plugin install tiltrank@tiltrank",
-        "pi install git:github.com/tomkabel/tiltrank",
-        "hermes skills install tomkabel/tiltrank/skills/tiltrank",
+        "/plugin install tiltrank@tiltrank",
+        "!pi install git:github.com/tomkabel/tiltrank",
+        "npx skills add tomkabel/tiltrank --skill tiltrank --agent hermes-agent -g -y",
     ):
         assert command in section, command
 
@@ -60,9 +60,10 @@ def test_primary_command_is_skills_add() -> None:
 def test_removal_uses_the_same_global_scope() -> None:
     guide = (ROOT / "docs/install.md").read_text(encoding="utf-8")
     for command in (
-        "claude plugin uninstall tiltrank@tiltrank",
-        "pi remove git:github.com/tomkabel/tiltrank",
-        "hermes skills uninstall tiltrank",
+        "/plugin uninstall tiltrank@tiltrank",
+        "!npx skills remove tiltrank -g --agent codex -y",
+        "!pi remove git:github.com/tomkabel/tiltrank",
+        "npx skills remove tiltrank -g --agent hermes-agent -y",
     ):
         assert command in guide, command
 
