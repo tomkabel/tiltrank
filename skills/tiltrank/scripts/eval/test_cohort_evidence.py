@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -271,14 +272,16 @@ class CohortEvidenceTests(unittest.TestCase):
         def adapter(prompt, cwd, env, timeout):
             if not reported:
                 env = {k: v for k, v in env.items() if k != "TILTRANK_LOG_IDENTITY"}
-            subprocess.run(
+            # Python 3.10 on Windows cannot start without it.
+            root = {k: v for k, v in os.environ.items() if k.upper() == "SYSTEMROOT"}
+            done = subprocess.run(
                 [sys.executable, str(script), "--json"],
                 input=payload,
-                env=env,
-                check=True,
+                env={**env, **root},
                 capture_output=True,
                 text=True,
             )
+            self.assertEqual(done.returncode, 0, done.stderr)
             path = str(plugin or check_trace.CLAUDE_PLUGIN_ROOT)
             init = {
                 "type": "system",
